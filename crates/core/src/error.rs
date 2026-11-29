@@ -45,6 +45,11 @@ pub enum Error {
     NotFound,
     #[error("the item changed on the server; sync and try again")]
     Conflict,
+    /// The server made the change, but rbw couldn't refresh its local copy
+    /// after it. Sending the change again could make it twice, such as a
+    /// second item: treat it as done and sync.
+    #[error("saved on the server, but rbw's local copy wasn't refreshed")]
+    SavedNotSynced,
     #[error("this item can't be changed")]
     ReadOnly,
     #[error("the item isn't valid: {0}")]

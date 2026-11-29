@@ -437,6 +437,11 @@ fn error_from(error: JsonError) -> Error {
         "touch_id_unavailable" => Error::TouchIdUnavailable,
         "not_found" => Error::NotFound,
         "conflict" => Error::Conflict,
+        // rbw has no revision date for the item until it syncs, as with a
+        // local copy from before rbw-ng 1.19: a sync fixes it, as for a
+        // conflict
+        "missing_revision" => Error::Conflict,
+        "local_state" => Error::SavedNotSynced,
         "forbidden" => Error::ReadOnly,
         "invalid_input" => Error::InvalidItem(error.message),
         "network" => Error::Offline,
@@ -491,6 +496,14 @@ mod tests {
         assert_eq!(
             error_from(r#"{"code":"wrong_server","message":"m"}"#),
             Error::WrongServer
+        );
+        assert_eq!(
+            error_from(r#"{"code":"local_state","message":"m"}"#),
+            Error::SavedNotSynced
+        );
+        assert_eq!(
+            error_from(r#"{"code":"missing_revision","message":"m"}"#),
+            Error::Conflict
         );
         assert_eq!(
             error_from(r#"{"code":"something_new","message":"m"}"#),

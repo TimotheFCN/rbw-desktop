@@ -855,6 +855,12 @@ impl ItemEditor {
                         this.close(Some(id), window, cx);
                     }
                     Err(Error::RepromptRequired) => this.ask_password(window, cx),
+                    // The server has it: saving again could add a second
+                    // item, so the sheet closes and the vault syncs.
+                    Err(Error::SavedNotSynced) => {
+                        crate::vault_cache::invalidate(&this.account, cx);
+                        this.close(None, window, cx);
+                    }
                     Err(error) => this.problem = Some(backend::describe(&error)),
                 }
                 cx.notify();

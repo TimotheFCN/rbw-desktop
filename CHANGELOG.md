@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+* With rbw-ng's next release, a save that reached the server while rbw
+  couldn't refresh its local copy closes the editor and syncs, instead of
+  leaving it open, where saving again would add a second item. An edit that
+  rbw can't check for a newer change (no revision date before the first
+  sync with rbw-ng 1.19) asks for a sync, as a conflict does.
+
 ## [0.1.0] - 2026-11-26
 
 Security hardening, faster syncs and polls with rbw-ng 1.19.0, and smoother
