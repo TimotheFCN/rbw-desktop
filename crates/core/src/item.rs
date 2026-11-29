@@ -81,7 +81,8 @@ pub struct ItemData {
     /// [`Item::data`]: [`Backend::edit_item`](crate::Backend::edit_item)
     /// then fails with [`Error::Conflict`](crate::Error::Conflict) if the
     /// item changed on the server since it was read. Without one, the edit
-    /// is checked against the last sync only.
+    /// is checked against the last sync only, and fails with the same
+    /// error if rbw has no revision for the item either.
     pub revision: Option<Revision>,
 }
 
