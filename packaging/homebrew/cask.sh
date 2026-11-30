@@ -21,7 +21,7 @@ cask "fastwarden" do
   desc "Fast desktop client for Bitwarden and Vaultwarden"
   homepage "https://github.com/TimotheFCN/rbw-desktop"
 
-  depends_on macos: ">= :monterey"
+  depends_on macos: :monterey
 
   app "Fastwarden.app"
 
