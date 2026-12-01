@@ -1,8 +1,9 @@
 name: setup
 description: >
   What every job needs after checking out this repository into rbw-desktop:
-  the system libraries GPUI builds against on Linux, the pinned Rust, a
-  cache of the build, and, if asked, the pinned rbw-ng revision in rbw-ng.
+  the system libraries GPUI builds against on Linux, the pinned Rust, if
+  asked the rbw-ng of packaging/rbw-ng.env in rbw-ng (with RBW_NG and
+  RBW_NG_TARGET_DIR set for the scripts), and a cache of the builds.
 
 inputs:
   apt:
@@ -15,7 +16,16 @@ inputs:
     description: Rust targets, comma-separated
     default: ""
   rbw-ng:
-    description: Check out the rbw-ng revision in packaging/rbw-ng-revision into rbw-ng
+    description: Check out the rbw-ng of packaging/rbw-ng.env into rbw-ng
+    default: "false"
+  rbw-ng-ref:
+    description: Another rbw-ng branch, tag or commit to check out, such as main for the canary
+    default: ""
+  cache:
+    description: Restore the build cache; "false" builds from nothing, as releases do
+    default: "true"
+  cache-save:
+    description: Save the build cache at the end of the job; only pushes to main do
     default: "false"
 
 runs:
@@ -46,18 +56,39 @@ runs:
         rustup toolchain install "$TOOLCHAIN" "${args[@]}"
         rustup default "$TOOLCHAIN"
         rustc --version
-    - uses: Swatinem/rust-cache@v2
-      with:
-        workspaces: rbw-desktop
+    # rbw-ng comes before the cache, whose key hashes its Cargo.lock and
+    # which then keeps its build too.
     - name: rbw-ng revision
       id: rbw-ng
-      if: inputs.rbw-ng == 'true'
       shell: bash
-      run: echo "revision=$(cat rbw-desktop/packaging/rbw-ng-revision)" >>"$GITHUB_OUTPUT"
-    - uses: actions/checkout@v7
+      env:
+        WANTS_RBW_NG: ${{ inputs.rbw-ng }}
+        REF: ${{ inputs.rbw-ng-ref }}
+      run: |
+        if [[ $WANTS_RBW_NG == true ]]; then
+          if [[ -z $REF ]]; then
+            REF=$(sed -n 's/^RBW_NG_REV=//p' rbw-desktop/packaging/rbw-ng.env)
+          fi
+          [[ -n $REF ]] || { echo "::error::no RBW_NG_REV in packaging/rbw-ng.env"; exit 1; }
+          echo "ref=$REF" >>"$GITHUB_OUTPUT"
+          {
+            echo "RBW_NG=$GITHUB_WORKSPACE/rbw-ng"
+            # out of rbw-desktop/target, whose cache keeps only the app's crates
+            echo "RBW_NG_TARGET_DIR=$GITHUB_WORKSPACE/rbw-ng/target"
+          } >>"$GITHUB_ENV"
+          printf 'workspaces<<EOF\nrbw-desktop\nrbw-ng\nEOF\n' >>"$GITHUB_OUTPUT"
+        else
+          echo "workspaces=rbw-desktop" >>"$GITHUB_OUTPUT"
+        fi
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       if: inputs.rbw-ng == 'true'
       with:
         repository: TimotheFCN/rbw-ng
-        ref: ${{ steps.rbw-ng.outputs.revision }}
+        ref: ${{ steps.rbw-ng.outputs.ref }}
         path: rbw-ng
         persist-credentials: false
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      if: inputs.cache == 'true'
+      with:
+        workspaces: ${{ steps.rbw-ng.outputs.workspaces }}
+        save-if: ${{ inputs.cache-save }}

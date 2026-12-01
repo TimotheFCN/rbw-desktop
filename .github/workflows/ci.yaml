@@ -1,37 +1,86 @@
 name: ci
 
-# On every push to main and every pull request: formatting, lints and tests
-# on Linux, the macOS code checked from Linux, then built, tested and run on
-# a Mac, the app driven end to end against Vaultwarden, and the Linux
-# packages built and installed on Ubuntu, Debian and Fedora. Pushes to main
-# also build the macOS app and its disk image.
+# On every push to main and pull request, and for each release
+# (release.yaml calls it): formatting, lints, the scripts, the metadata and
+# the tests on Linux, with the macOS code checked from Linux; the app driven
+# end to end against Vaultwarden on the pinned rbw-ng; the Linux packages
+# built and installed on Ubuntu, Debian and Fedora, and the macOS bundle's
+# layout, when a pull request touches what they're made of; and a build,
+# the tests and the demo on a Mac.
+#
+# ci-ok is the one check main requires. It passes when the others did, the
+# packages may have been skipped, and packaging/rbw-ng.env pins a commit of
+# rbw-ng's main: a pull request may pin an rbw-ng pull request's commit, to
+# test both together, and gets every other result, but merges only once
+# that commit is on rbw-ng's main (see AGENTS.md). On a pull request it
+# also passes when the Mac never started, which GitHub reports as
+# cancelled, with a warning to run it again.
 
 on:
   push:
     branches: [main]
   pull_request: {}
   workflow_dispatch: {}
+  workflow_call: {}
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # In a call from release.yaml, github.workflow is the release's.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # Only pushes to main save the build caches that everything else uses.
+  CACHE_SAVE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 defaults:
   run:
     working-directory: rbw-desktop
 
 jobs:
-  lint:
+  # Whether to build the packages: always, but on a pull request only when it
+  # changes what they're made of.
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      package: ${{ steps.files.outputs.package }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          path: rbw-desktop
+          # the merge commit and its first parent, the base
+          fetch-depth: 2
+          persist-credentials: false
+      - id: files
+        working-directory: .
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [[ $EVENT != pull_request ]]; then
+            echo "package=true" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          package=false
+          while read -r file; do
+            case $file in
+            packaging/* | tools/lib/rbw-ng.sh | Cargo.toml | Cargo.lock | crates/*/Cargo.toml | \
+              crates/*/assets/* | .github/*)
+              echo "packaging changes with $file"
+              package=true
+              ;;
+            esac
+          done < <(git -C rbw-desktop diff --name-only HEAD^1 HEAD)
+          echo "package=$package" >>"$GITHUB_OUTPUT"
+
+  check:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: rbw-desktop
           persist-credentials: false
@@ -40,90 +89,42 @@ jobs:
           apt: shellcheck desktop-file-utils appstream
           rust-components: clippy,rustfmt
           rust-targets: aarch64-apple-darwin
-      - uses: cargo-bins/cargo-binstall@v1.28.0
+          cache-save: ${{ env.CACHE_SAVE }}
+      - uses: cargo-bins/cargo-binstall@4b6fa09d0d1ef9740a0c332e31b9ae336f97efa0 # v1.28.0
       - run: cargo binstall -y --locked cargo-deny@0.22.0
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - name: The macOS code, checked from Linux
         run: tools/check-macos -- -D warnings
       - run: cargo deny check
+      - name: The pinned rbw-ng
+        env:
+          ON_MAIN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          tools/check-rbw-ng-pin --lint
+          # main pins a commit of rbw-ng's main; anything else, any commit of
+          # rbw-ng, which ci-ok then holds back from main
+          if [[ $ON_MAIN == true ]]; then
+            tools/check-rbw-ng-pin --merge
+          else
+            tools/check-rbw-ng-pin --pr
+          fi
       - name: Scripts
         run: |
-          shellcheck -x tools/check-macos tools/e2e tools/footprint tools/mac-check tools/perf tools/shot tools/smoke-macos \
-            tools/lib/*.sh packaging/*.sh packaging/*/*.sh crates/core/tests/*.sh
+          shellcheck -x tools/bump-rbw-ng tools/check-macos tools/check-rbw-ng-pin tools/e2e tools/footprint \
+            tools/mac-check tools/perf tools/release tools/shot tools/smoke-macos tools/lib/*.sh \
+            packaging/*.sh packaging/*/*.sh crates/core/tests/*.sh .github/scripts/*
           python3 -m py_compile packaging/icon/render.py packaging/macos/check.py tools/lib/*.py
       - name: Desktop file and AppStream metadata
         run: |
           desktop-file-validate packaging/linux/*.desktop
           appstreamcli validate --no-net --explain packaging/linux/*.metainfo.xml
-
-  test:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          path: rbw-desktop
-          persist-credentials: false
-      - uses: ./rbw-desktop/.github/actions/setup
       - run: cargo test --locked --workspace
-
-  # The first place the macOS code links and runs: build, test, then run
-  # the demo and keep its log and a screenshot.
-  macos:
-    runs-on: macos-26
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          path: rbw-desktop
-          persist-credentials: false
-      - uses: ./rbw-desktop/.github/actions/setup
-        with:
-          rust-components: clippy
-      - run: sw_vers && xcodebuild -version
-      - run: cargo build --locked -p rbw-desktop
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked --workspace
-      - name: Run the demo
-        run: tools/smoke-macos target/debug/rbw-desktop target/shots/macos
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: macos-demo
-          path: rbw-desktop/target/shots/macos
-          if-no-files-found: ignore
-
-  # Pushes to main: the app as people get it, signed ad hoc.
-  macos-bundle:
-    if: github.event_name != 'pull_request'
-    runs-on: macos-26
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          path: rbw-desktop
-          persist-credentials: false
-      - uses: ./rbw-desktop/.github/actions/setup
-        with:
-          rbw-ng: "true"
-      - uses: cargo-bins/cargo-binstall@v1.28.0
-      - run: cargo binstall -y --locked cargo-about@0.9.3
-      - run: RBW_NG=../rbw-ng packaging/macos/bundle.sh
-      - run: codesign --display --verbose=4 "target/packages/Fastwarden.app"
-      - name: Run the bundled demo
-        run: tools/smoke-macos "target/packages/Fastwarden.app/Contents/MacOS/rbw-desktop" target/shots/bundle
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: macos-bundle
-          path: |
-            rbw-desktop/target/packages/*.dmg
-            rbw-desktop/target/shots/bundle
-          if-no-files-found: ignore
-          retention-days: 14
 
   e2e:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: rbw-desktop
           persist-credentials: false
@@ -133,8 +134,9 @@ jobs:
             xvfb xdotool xcompmgr hsetroot x11-utils imagemagick xclip mesa-vulkan-drivers
             fonts-inter dbus-daemon python3-gi gir1.2-glib-2.0 python3-cryptography
           rbw-ng: "true"
-      - run: RBW_NG=../rbw-ng tools/e2e
-      - uses: actions/upload-artifact@v7
+          cache-save: ${{ env.CACHE_SAVE }}
+      - run: tools/e2e
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: e2e-shots
@@ -142,9 +144,11 @@ jobs:
           if-no-files-found: ignore
 
   package:
+    needs: changes
+    if: needs.changes.outputs.package == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: rbw-desktop
           persist-credentials: false
@@ -153,15 +157,113 @@ jobs:
           apt: dpkg-dev desktop-file-utils appstream
           rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
           rbw-ng: "true"
-      - uses: cargo-bins/cargo-binstall@v1.28.0
+          cache-save: ${{ env.CACHE_SAVE }}
+      - uses: cargo-bins/cargo-binstall@4b6fa09d0d1ef9740a0c332e31b9ae336f97efa0 # v1.28.0
       - run: cargo binstall -y --locked cargo-about@0.9.3
-      - run: RBW_NG=../rbw-ng packaging/linux/package.sh
+      - run: packaging/linux/package.sh
       - name: Install and run on Ubuntu, Debian and Fedora
         run: packaging/linux/check.sh
       - name: The macOS bundle's layout
-        run: RBW_NG=../rbw-ng packaging/macos/bundle.sh --dry-run --universal
-      - uses: actions/upload-artifact@v7
+        run: packaging/macos/bundle.sh --dry-run --universal
+      - name: The macOS bundle's layout, built and packaged apart, as releases do
+        run: |
+          packaging/macos/bundle.sh --dry-run --universal --build-only target/macos-stage
+          packaging/macos/bundle.sh --dry-run --universal --package-only target/macos-stage >/dev/null
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-packages
           path: rbw-desktop/target/packages
           retention-days: 14
+
+  # The first place the macOS code links and runs: build, test, then run
+  # the demo and keep its log and a screenshot.
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: rbw-desktop
+          persist-credentials: false
+      - uses: ./rbw-desktop/.github/actions/setup
+        with:
+          rust-components: clippy
+          cache-save: ${{ env.CACHE_SAVE }}
+      - run: sw_vers && xcodebuild -version
+      - run: cargo build --locked -p rbw-desktop
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - name: Run the demo
+        run: tools/smoke-macos target/debug/rbw-desktop target/shots/macos
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: macos-demo
+          path: rbw-desktop/target/shots/macos
+          if-no-files-found: ignore
+
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [changes, check, e2e, package, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # the macOS job's runner and steps, when it was cancelled
+      actions: read
+    steps:
+      - name: The jobs' results
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          CHANGES: ${{ needs.changes.result }}
+          CHECK: ${{ needs.check.result }}
+          E2E: ${{ needs.e2e.result }}
+          PACKAGE: ${{ needs.package.result }}
+          MACOS: ${{ needs.macos.result }}
+          RUN: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          failed=0
+          for job in "changes=$CHANGES" "check=$CHECK" "e2e=$E2E"; do
+            if [[ ${job#*=} != success ]]; then
+              echo "::error::${job%=*}: ${job#*=}"
+              failed=1
+            fi
+          done
+          if [[ $PACKAGE != success && $PACKAGE != skipped ]]; then
+            echo "::error::package: $PACKAGE"
+            failed=1
+          fi
+          if [[ ($MACOS == cancelled || $MACOS == abandoned) && $EVENT == pull_request ]]; then
+            # A job GitHub never gave a runner reports "abandoned" in
+            # needs.macos.result and "cancelled" in the Jobs API, with no
+            # runner and no steps. One that started and was cancelled, or
+            # timed out, has both, and fails.
+            job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/attempts/$ATTEMPT/jobs" --paginate \
+              --jq '.jobs[] | select(.name == "macos" or (.name | endswith("/ macos")))
+                | "\(.runner_name // "")\t\(.steps | length)"' | head -1)
+            runner=$(cut -f1 <<<"$job") steps=$(cut -f2 <<<"$job")
+            if [[ -n $job && -z $runner && $steps == 0 ]]; then
+              message="The macOS job never got a runner. Run the failed jobs again before merging."
+              echo "::warning::$message"
+              echo "> [!WARNING]" >>"$GITHUB_STEP_SUMMARY"
+              echo "> $message" >>"$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error::macos: cancelled after it started (runner '$runner', $steps steps)"
+              failed=1
+            fi
+          elif [[ $MACOS != success ]]; then
+            echo "::error::macos: $MACOS"
+            failed=1
+          fi
+          exit "$failed"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: "!cancelled() && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))"
+        with:
+          path: rbw-desktop
+          persist-credentials: false
+      - name: The pinned rbw-ng is on rbw-ng's main
+        if: "!cancelled() && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))"
+        run: tools/check-rbw-ng-pin --merge

@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# the pinned rbw-ng, which tools/lib/rbw-ng.sh fetches there, is its own
+exclude = ["target/rbw-ng-src"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,13 +15,8 @@ repository = "https://github.com/TimotheFCN/rbw-desktop"
 # name `gpui` is what GPUI's macros expand to.
 gpui = { package = "gpui-kit", version = "=0.11.0", default-features = false, features = ["x11"] }
 
+# What the packages ship, tools/perf and tools/footprint measure.
 [profile.release]
 lto = "thin"
 codegen-units = 1
 strip = true
-
-# What the packages ship: a whole-program LTO trims 7% off the binary for a
-# build that takes three times as long, which tools/perf needn't wait for.
-[profile.dist]
-inherits = "release"
-lto = "fat"

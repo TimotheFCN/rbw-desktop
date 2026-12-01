@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Pins another rbw-ng in packaging/rbw-ng.env:
+#
+#     tools/bump-rbw-ng [--required]            # rbw-ng's latest published release
+#     tools/bump-rbw-ng [--required] 1.20.0     # that release's tag
+#     tools/bump-rbw-ng [--required] COMMIT     # a commit, such as one of a pull
+#                                               # request, for work on both at
+#                                               # once; RBW_NG_VERSION becomes
+#                                               # the latest release it contains
+#
+# --required also makes REQUIRED_RBW, in crates/core/src/rbw.rs, the pinned
+# version: the app then refuses an older rbw. The GitHub API call for the
+# latest release uses GH_TOKEN or GITHUB_TOKEN when set. See AGENTS.md.
+set -euo pipefail
+
+usage() { echo "usage: tools/bump-rbw-ng [--required] [VERSION | COMMIT]" >&2; exit 2; }
+required=0 wanted=""
+while [[ $# -gt 0 ]]; do
+	case $1 in
+	--required) required=1; shift ;;
+	-*) usage ;;
+	*) [[ -z $wanted ]] || usage; wanted=$1; shift ;;
+	esac
+done
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=tools/lib/rbw-ng.sh
+source "$root/tools/lib/rbw-ng.sh"
+rbw_ng_pin
+old_version=$RBW_NG_VERSION old_rev=$RBW_NG_REV
+
+if [[ -z $wanted ]]; then
+	wanted=$(github_api "repos/$rbw_ng_repo/releases/latest" | json_field 'j["tag_name"]')
+	echo "rbw-ng's latest release is $wanted"
+fi
+if [[ $wanted =~ ^[0-9a-f]{40}$ ]]; then
+	rev=$wanted
+	history=$(rbw_ng_history)
+	trap 'rm -rf "$history"' EXIT
+	git -C "$history" fetch -q origin "$rev" 2>/dev/null ||
+		{ echo "$rev isn't a commit of $rbw_ng_repo: push it there first" >&2; exit 1; }
+	version=$(git -C "$history" tag --merged "$rev" --list '[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname |
+		grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+	[[ -n $version ]] || { echo "$rev contains no release of rbw-ng" >&2; exit 1; }
+	git -C "$history" merge-base --is-ancestor "$rev" refs/heads/main ||
+		echo "note: $rev isn't on rbw-ng's main yet: CI passes a pull request with it, but" \
+			"main takes it only once it is merged there (tools/check-rbw-ng-pin --merge)" >&2
+elif [[ $wanted =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+	version=$wanted
+	rev=$(rbw_ng_tag_commit "$version")
+	[[ -n $rev ]] || { echo "$rbw_ng_repo has no tag $version" >&2; exit 1; }
+else
+	echo "$wanted is neither a version such as 1.20.0 nor a whole commit id" >&2
+	exit 2
+fi
+
+sed -i.bak -e "s/^RBW_NG_VERSION=.*/RBW_NG_VERSION=$version/" -e "s/^RBW_NG_REV=.*/RBW_NG_REV=$rev/" \
+	"$root/packaging/rbw-ng.env"
+rm "$root/packaging/rbw-ng.env.bak"
+echo "packaging/rbw-ng.env: rbw-ng $old_version ($old_rev) -> $version ($rev)"
+
+if ((required)); then
+	old_required=$(sed -n 's/^pub const REQUIRED_RBW: &str = "\(.*\)";$/\1/p' "$root/crates/core/src/rbw.rs")
+	sed -i.bak "s/^pub const REQUIRED_RBW: &str = \".*\";$/pub const REQUIRED_RBW: \&str = \"$version\";/" \
+		"$root/crates/core/src/rbw.rs"
+	rm "$root/crates/core/src/rbw.rs.bak"
+	echo "crates/core/src/rbw.rs: REQUIRED_RBW = $version. Other places that name the version it needs:"
+	git -C "$root" grep -nF "$old_required or later" -- ':!CHANGELOG.md' 2>/dev/null || true
+fi
+
+"$root/tools/check-rbw-ng-pin" --lint
+cat <<EOF
+
+Next: a line under "## [Unreleased]" in CHANGELOG.md, then a pull request.
+rbw-ng's changes: https://github.com/$rbw_ng_repo/compare/$old_rev...$rev
+EOF

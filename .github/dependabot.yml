@@ -1,0 +1,10 @@
+# The actions the workflows use are pinned to commits; Dependabot proposes
+# new releases of them, the composite setup action's included.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/setup
+    schedule:
+      interval: weekly

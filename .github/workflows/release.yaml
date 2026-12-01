@@ -1,18 +1,34 @@
 name: release
 
-# Pushing a version tag (such as 0.0.1, as in Cargo.toml) builds the macOS
-# disk image and the Linux packages with the rbw-ng revision pinned in
-# packaging/rbw-ng-revision, checks them, publishes them as a GitHub
-# release with the version's notes from CHANGELOG.md, and updates the cask
-# in the Homebrew tap. Running the workflow by hand with an existing tag
-# does the same for that tag, replacing the assets of its release.
+# Pushing a version tag (such as 0.2.0, as in Cargo.toml; tools/release
+# prepares one) releases that commit:
 #
-# Secrets, each optional. Without HOMEBREW_TAP_TOKEN the cask is only kept
-# as an artifact. Without the three of the certificate the app is signed ad
-# hoc, and without the three of the notary key it isn't notarized: the
-# notes and the cask then say how to open it.
-#   HOMEBREW_TAP_TOKEN          a token that can push to
-#                               TimotheFCN/homebrew-tap
+# 1. preflight: the tag is the version of Cargo.toml, the changelog and the
+#    AppStream metadata, and packaging/rbw-ng.env pins a published rbw-ng
+#    release (tools/check-rbw-ng-pin --release);
+# 2. tests: all of ci.yaml, the Mac included;
+# 3. the Linux packages for x86_64 and arm64, from nothing, checked and
+#    driven end to end on the rbw they bundle; the macOS app built on one
+#    runner without secrets (macos-build), signed, notarized and put in its
+#    image on another, in the "signing" environment, without building or
+#    running anything (macos-sign), then run from that image (macos-smoke);
+#    one Mac at a time;
+# 4. a draft GitHub release with the files and the version's notes from
+#    CHANGELOG.md, whose files a run again replaces while it is a draft;
+# 5. publish, once approved in the "release" environment: the release made
+#    public, then the cask pushed to TimotheFCN/homebrew-tap.
+#
+# To run it again, on an existing tag: gh workflow run release.yaml --ref 0.2.0
+#
+# Repository variables, each on unless "false":
+#   ENABLE_MACOS_SIGNING  sign with a Developer ID and notarize; then every
+#                         signing secret must be there. "false" signs ad
+#                         hoc, and the notes and the cask say how to open it.
+#   ENABLE_HOMEBREW       push the cask to the tap; then HOMEBREW_TAP_TOKEN
+#                         must be able to push there. "false" keeps the cask
+#                         as an artifact only.
+#
+# Secrets of the "signing" environment:
 #   MACOS_CERTIFICATE           a Developer ID Application certificate and
 #                               its key, as a base64 .p12
 #   MACOS_CERTIFICATE_PASSWORD  the .p12's password
@@ -20,21 +36,23 @@ name: release
 #   NOTARY_KEY                  an App Store Connect API key, the .p8's text
 #   NOTARY_KEY_ID               its key id
 #   NOTARY_ISSUER               its issuer id
+# Secret of the "release" environment:
+#   HOMEBREW_TAP_TOKEN          a token that can push to TimotheFCN/homebrew-tap
 
 on:
   push:
     tags: ["[0-9]+.[0-9]+.[0-9]+"]
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: Existing tag to release, such as 0.0.1
-        required: true
+  workflow_dispatch: {}
 
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
-  TAG: ${{ inputs.tag || github.ref_name }}
+  TAG: ${{ github.ref_name }}
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
@@ -43,12 +61,22 @@ defaults:
     working-directory: rbw-desktop
 
 jobs:
-  version:
+  preflight:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - name: A version tag
+        working-directory: .
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          if [[ $REF_TYPE != tag || ! $TAG =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release a version tag: gh workflow run release.yaml --ref 0.2.0 (not $REF_TYPE $TAG)"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ github.sha }}
           path: rbw-desktop
           persist-credentials: false
       - name: The tag is the version in Cargo.toml, the changelog and the AppStream releases
@@ -66,17 +94,29 @@ jobs:
             echo "::error::CHANGELOG.md has no section for $TAG"
             exit 1
           fi
+      - name: The pinned rbw-ng is a published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/check-rbw-ng-pin --release
+
+  tests:
+    needs: preflight
+    uses: ./.github/workflows/ci.yaml
+    permissions:
+      contents: read
+      actions: read
 
   linux:
-    needs: version
+    needs: [preflight, tests]
     strategy:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ github.sha }}
           path: rbw-desktop
           persist-credentials: false
       - uses: ./rbw-desktop/.github/actions/setup
@@ -86,50 +126,102 @@ jobs:
             imagemagick xclip mesa-vulkan-drivers fonts-inter dbus-daemon python3-gi
             gir1.2-glib-2.0 python3-cryptography
           rbw-ng: "true"
-      - uses: cargo-bins/cargo-binstall@v1.28.0
+          cache: "false"
+      - uses: cargo-bins/cargo-binstall@4b6fa09d0d1ef9740a0c332e31b9ae336f97efa0 # v1.28.0
       - run: cargo binstall -y --locked cargo-about@0.9.3
-      - run: RBW_NG=../rbw-ng packaging/linux/package.sh
+      - run: packaging/linux/package.sh
       - name: Install and run on Ubuntu, Debian and Fedora
         run: packaging/linux/check.sh
       - name: The packaged app, end to end, on the rbw it bundles
         run: |
           mkdir -p target/unpacked
           tar -xJf target/packages/rbw-desktop-*-linux.tar.xz -C target/unpacked --strip-components=1
-          RBW_NG=../rbw-ng tools/e2e --app target/unpacked/bin/rbw-desktop
-      - uses: actions/upload-artifact@v7
+          tools/e2e --app target/unpacked/bin/rbw-desktop
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: e2e-shots-${{ matrix.os }}
           path: rbw-desktop/target/shots/package
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.os }}
           path: rbw-desktop/target/packages
           if-no-files-found: error
 
-  macos:
-    needs: version
+  # The app, rbw and rbw-agent for both architectures and their licences,
+  # from nothing, on a runner without secrets.
+  macos-build:
+    needs: [preflight, tests]
     runs-on: macos-26
-    env:
-      HAS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE != '' }}
-      HAS_NOTARY_KEY: ${{ secrets.NOTARY_KEY != '' }}
-    outputs:
-      notarized: ${{ steps.bundle.outputs.notarized }}
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ github.sha }}
           path: rbw-desktop
           persist-credentials: false
       - uses: ./rbw-desktop/.github/actions/setup
         with:
           rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
           rbw-ng: "true"
-      - uses: cargo-bins/cargo-binstall@v1.28.0
+          cache: "false"
+      - uses: cargo-bins/cargo-binstall@4b6fa09d0d1ef9740a0c332e31b9ae336f97efa0 # v1.28.0
       - run: cargo binstall -y --locked cargo-about@0.9.3
+      - run: packaging/macos/bundle.sh --universal --build-only target/macos-stage
+      # a tarball keeps the executables' modes, which an artifact loses
+      - run: tar -C target -cf target/macos-stage.tar macos-stage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-stage
+          path: rbw-desktop/target/macos-stage.tar
+          if-no-files-found: error
+          retention-days: 3
+
+  # The secrets' job: it only assembles, signs, notarizes and makes the
+  # image of what macos-build made. Nothing here builds or runs it.
+  macos-sign:
+    needs: macos-build
+    runs-on: macos-26
+    environment: signing
+    timeout-minutes: 30
+    outputs:
+      notarized: ${{ steps.bundle.outputs.notarized }}
+    env:
+      SIGNING: ${{ vars.ENABLE_MACOS_SIGNING != 'false' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: rbw-desktop
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-stage
+          path: rbw-desktop/target
+      - run: tar -C target -xf target/macos-stage.tar
+      - name: Every signing secret, unless ENABLE_MACOS_SIGNING is false
+        if: env.SIGNING == 'true'
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE != '' }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD != '' }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY != '' }}
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY != '' }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID != '' }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER != '' }}
+        run: |
+          missing=()
+          for name in MACOS_CERTIFICATE MACOS_CERTIFICATE_PASSWORD MACOS_SIGNING_IDENTITY \
+            NOTARY_KEY NOTARY_KEY_ID NOTARY_ISSUER; do
+            [[ ${!name} == true ]] || missing+=("$name")
+          done
+          if ((${#missing[@]})); then
+            echo "::error::Missing secrets of the signing environment: ${missing[*]}." \
+              "Add them, or set the repository variable ENABLE_MACOS_SIGNING to false to sign ad hoc."
+            exit 1
+          fi
       - name: Signing certificate, in a keychain of this run
-        if: env.HAS_CERTIFICATE == 'true'
+        if: env.SIGNING == 'true'
         env:
           CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
           CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -146,11 +238,11 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
           security list-keychains -d user -s "$keychain" login.keychain-db
       - name: Notary key
-        if: env.HAS_NOTARY_KEY == 'true'
+        if: env.SIGNING == 'true'
         env:
           NOTARY_KEY_TEXT: ${{ secrets.NOTARY_KEY }}
         run: |
-          printf '%s\n' "$NOTARY_KEY_TEXT" >"$RUNNER_TEMP/notary.p8"
+          (umask 077 && printf '%s\n' "$NOTARY_KEY_TEXT" >"$RUNNER_TEMP/notary.p8")
           echo "NOTARY_KEY=$RUNNER_TEMP/notary.p8" >>"$GITHUB_ENV"
       - name: The app and its disk image
         id: bundle
@@ -159,25 +251,24 @@ jobs:
           NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
           NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
         run: |
-          options=(--universal)
-          if [[ $HAS_CERTIFICATE == true ]]; then
-            options+=(--sign "$IDENTITY")
-            if [[ $HAS_NOTARY_KEY == true ]]; then
-              options+=(--notarize)
-              echo "notarized=1" >>"$GITHUB_OUTPUT"
-            fi
+          options=(--universal --package-only target/macos-stage)
+          if [[ $SIGNING == true ]]; then
+            options+=(--sign "$IDENTITY" --notarize)
+          else
+            echo "::warning::ENABLE_MACOS_SIGNING is false: the app is signed ad hoc and not notarized"
           fi
-          RBW_NG=../rbw-ng packaging/macos/bundle.sh "${options[@]}"
+          packaging/macos/bundle.sh "${options[@]}"
+          if [[ $SIGNING == true ]]; then
+            echo "notarized=1" >>"$GITHUB_OUTPUT"
+          fi
           codesign --display --verbose=4 "target/packages/Fastwarden.app"
-      - name: Run the bundled demo
-        run: tools/smoke-macos "target/packages/Fastwarden.app/Contents/MacOS/rbw-desktop" target/shots/bundle
-      - uses: actions/upload-artifact@v7
+      - name: Remove the keychain and the notary key
         if: always()
-        with:
-          name: macos-shots
-          path: rbw-desktop/target/shots/bundle
-          if-no-files-found: ignore
-      - uses: actions/upload-artifact@v7
+        working-directory: .
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/notary.p8"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-macos
           path: |
@@ -185,66 +276,201 @@ jobs:
             rbw-desktop/target/packages/*.dmg.sha256
           if-no-files-found: error
 
-  github-release:
-    needs: [linux, macos]
+  # The app as people get it: from the image, on both architectures.
+  macos-smoke:
+    needs: macos-sign
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      NOTARIZED: ${{ needs.macos-sign.outputs.notarized }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: rbw-desktop
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-macos
+          path: dist
+      - name: Mount the image
+        id: mount
+        working-directory: dist
+        run: |
+          shasum -a 256 -c rbw-desktop-macos-universal.dmg.sha256
+          volume=$RUNNER_TEMP/image
+          hdiutil attach -nobrowse -readonly -mountpoint "$volume" rbw-desktop-macos-universal.dmg
+          echo "app=$volume/Fastwarden.app" >>"$GITHUB_OUTPUT"
+          echo "volume=$volume" >>"$GITHUB_OUTPUT"
+      - name: The signature
+        env:
+          APP: ${{ steps.mount.outputs.app }}
+        run: |
+          codesign --verify --strict --deep --verbose=2 "$APP"
+          codesign --display --verbose=4 "$APP"
+          if [[ -n $NOTARIZED ]]; then
+            xcrun stapler validate "$APP"
+            spctl --assess --type execute --verbose=2 "$APP"
+          fi
+      - name: Both architectures
+        env:
+          APP: ${{ steps.mount.outputs.app }}
+        run: |
+          for binary in MacOS/rbw-desktop Helpers/rbw Helpers/rbw-agent; do
+            archs=$(lipo -archs "$APP/Contents/$binary")
+            echo "$binary: $archs"
+            [[ $archs == *arm64* && $archs == *x86_64* ]] || { echo "::error::$binary is $archs"; exit 1; }
+          done
+          "$APP/Contents/Helpers/rbw" --version | grep '^rbw-ng '
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            sudo softwareupdate --install-rosetta --agree-to-license >/dev/null 2>&1 || true
+          fi
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo "::warning::No Rosetta on this runner: the x86_64 slices weren't run"
+            exit 0
+          fi
+          arch -x86_64 "$APP/Contents/Helpers/rbw" --version | grep '^rbw-ng '
+          home=$(mktemp -d)
+          HOME=$home RBW_DESKTOP_DEMO=unlocked arch -x86_64 "$APP/Contents/MacOS/rbw-desktop" \
+            >"$RUNNER_TEMP/x86_64.log" 2>&1 &
+          pid=$!
+          sleep 10
+          if ! kill -0 "$pid" 2>/dev/null; then
+            cat "$RUNNER_TEMP/x86_64.log"
+            echo "::error::the x86_64 app quit on its own"
+            exit 1
+          fi
+          kill "$pid"
+          echo "ok   x86_64, under Rosetta"
+      - name: Run the demo from the image
+        env:
+          APP: ${{ steps.mount.outputs.app }}
+        run: tools/smoke-macos "$APP/Contents/MacOS/rbw-desktop" target/shots/release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: macos-shots
+          path: rbw-desktop/target/shots/release
+          if-no-files-found: ignore
+      - name: Eject the image
+        if: always() && steps.mount.outputs.volume != ''
+        working-directory: .
+        env:
+          VOLUME: ${{ steps.mount.outputs.volume }}
+        run: hdiutil detach "$VOLUME" -force || true
+
+  draft-release:
+    needs: [linux, macos-sign, macos-smoke]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
-      NOTARIZED: ${{ needs.macos.outputs.notarized }}
+      NOTARIZED: ${{ needs.macos-sign.outputs.notarized }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ github.sha }}
           path: rbw-desktop
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: dist-*
           path: dist
           merge-multiple: true
-      - name: Create the release or replace its assets
+      - name: Draft the release, or replace a draft's files
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          packaging/release-notes.sh "$TAG" >../notes.md
+          # drafts have no tag yet: only the list of releases has them
+          draft=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            --jq ".[] | select(.tag_name == \"$TAG\") | .draft" | head -1)
+          case $draft in
+          false)
+            echo "::notice::Release $TAG is already published: its files stay as they are"
+            ;;
+          true)
             gh release upload "$TAG" ../dist/* --clobber
-          else
-            packaging/release-notes.sh "$TAG" >../notes.md
-            gh release create "$TAG" --verify-tag --title "Fastwarden $TAG" \
+            gh release edit "$TAG" --title "Fastwarden $TAG" --notes-file ../notes.md
+            ;;
+          *)
+            gh release create "$TAG" --draft --verify-tag --title "Fastwarden $TAG" \
               --notes-file ../notes.md ../dist/*
-          fi
+            ;;
+          esac
 
-  homebrew:
-    needs: [macos, github-release]
+  publish:
+    needs: [draft-release, macos-sign]
     runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 15
+    permissions:
+      contents: write
     env:
-      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-      NOTARIZED: ${{ needs.macos.outputs.notarized }}
+      HOMEBREW: ${{ vars.ENABLE_HOMEBREW != 'false' }}
+      NOTARIZED: ${{ needs.macos-sign.outputs.notarized }}
+      TAP: TimotheFCN/homebrew-tap
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ github.sha }}
           path: rbw-desktop
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist-macos
           path: dist
       - run: packaging/homebrew/cask.sh "$TAG" ../dist >../fastwarden.rb
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: homebrew-cask
           path: fastwarden.rb
-      - name: Push to the tap
-        working-directory: .
+      # Before anything is public: the tap must take the cask.
+      - name: HOMEBREW_TAP_TOKEN can push to the tap, unless ENABLE_HOMEBREW is false
+        if: env.HOMEBREW == 'true'
+        working-directory: ${{ runner.temp }}
+        env:
+          TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
-          if [[ -z $HOMEBREW_TAP_TOKEN ]]; then
-            echo "::notice::HOMEBREW_TAP_TOKEN isn't set, skipping the Homebrew tap"
-            exit 0
+          if [[ -z $TOKEN ]]; then
+            echo "::error::The release environment has no HOMEBREW_TAP_TOKEN." \
+              "Add one that can push to $TAP, or set the repository variable ENABLE_HOMEBREW to false."
+            exit 1
           fi
-          git clone "https://x-access-token:$HOMEBREW_TAP_TOKEN@github.com/TimotheFCN/homebrew-tap.git" tap
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          git clone -q --depth 1 "https://github.com/$TAP.git" tap
+          # a push of nothing still asks the server for push access
+          if ! git -C tap push --dry-run origin HEAD; then
+            echo "::error::HOMEBREW_TAP_TOKEN can't push to $TAP"
+            exit 1
+          fi
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          draft=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            --jq ".[] | select(.tag_name == \"$TAG\") | .draft" | head -1)
+          case $draft in
+          true) gh release edit "$TAG" --draft=false ;;
+          false) echo "::notice::Release $TAG was already published" ;;
+          *) echo "::error::No release $TAG to publish"; exit 1 ;;
+          esac
+      - name: Push the cask to the tap
+        if: env.HOMEBREW == 'true'
+        working-directory: ${{ runner.temp }}
+        env:
+          TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          CASK: ${{ github.workspace }}/fastwarden.rb
+        run: |
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
           mkdir -p tap/Casks
-          cp fastwarden.rb tap/Casks/fastwarden.rb
+          cp "$CASK" tap/Casks/fastwarden.rb
           cd tap
           git add Casks/fastwarden.rb
           if git diff --cached --quiet; then
@@ -253,5 +479,5 @@ jobs:
           fi
           git -c user.name="github-actions[bot]" \
             -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -m "Fastwarden $TAG"
-          git push
+            commit -q -m "Fastwarden $TAG"
+          git push origin HEAD

@@ -1,0 +1,76 @@
+name: drift-check
+
+# Every day, and on request: whether packaging/rbw-ng.env on main pins
+# rbw-ng's latest published release. Behind it, one issue says so, with the
+# command that bumps it; a newer release replaces it with another. Once the
+# pin has caught up, the issue is closed. When the check itself fails, a
+# second issue says so, and the next pass closes it.
+
+on:
+  schedule:
+    - cron: "41 5 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: drift-check
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+  DRIFT: "Bump bundled rbw-ng to "
+  BROKEN: "drift-check fails"
+
+jobs:
+  drift:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            packaging
+            .github/scripts
+          persist-credentials: false
+      - name: The pin against rbw-ng's latest release
+        run: |
+          pinned=$(sed -n 's/^RBW_NG_VERSION=//p' packaging/rbw-ng.env)
+          rev=$(sed -n 's/^RBW_NG_REV=//p' packaging/rbw-ng.env)
+          latest=$(gh api repos/TimotheFCN/rbw-ng/releases/latest --jq .tag_name)
+          [[ -n $pinned && -n $rev && -n $latest ]] || { echo "::error::can't read the versions"; exit 1; }
+          echo "pinned rbw-ng $pinned ($rev); latest release $latest"
+          if [[ $pinned == "$latest" || $(printf '%s\n' "$pinned" "$latest" | sort -V | tail -1) == "$pinned" ]]; then
+            echo "Up to date."
+            .github/scripts/issue close "$DRIFT" "packaging/rbw-ng.env pins rbw-ng $pinned, the latest release: $RUN_URL"
+            exit 0
+          fi
+          title="$DRIFT$latest"
+          cat >"$RUNNER_TEMP/body.md" <<EOF
+          rbw-ng [$latest](https://github.com/TimotheFCN/rbw-ng/releases/tag/$latest) is out;
+          \`packaging/rbw-ng.env\` pins $pinned ($rev).
+
+          \`\`\`sh
+          tools/bump-rbw-ng $latest
+          \`\`\`
+
+          Add \`--required\` if the app needs what's new. Then a line under
+          \`## [Unreleased]\` in CHANGELOG.md, and a pull request.
+
+          Changes: https://github.com/TimotheFCN/rbw-ng/compare/$rev...$latest
+          Found by $RUN_URL
+          EOF
+          .github/scripts/issue close "$DRIFT" "Superseded by rbw-ng $latest: $RUN_URL" "$title"
+          .github/scripts/issue ensure "$title" dependencies "$RUNNER_TEMP/body.md"
+      - name: The check itself works again
+        run: |
+          .github/scripts/issue close "$BROKEN" "drift-check passes again: $RUN_URL"
+      - name: Report the check's own failure
+        if: failure()
+        run: |
+          printf 'The drift check failed: %s\n' "$RUN_URL" >"$RUNNER_TEMP/failure.md"
+          .github/scripts/issue open "$BROKEN" ci "$RUNNER_TEMP/failure.md"

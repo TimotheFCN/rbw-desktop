@@ -116,9 +116,15 @@ timings shows as no frames at all.
 ## The real backend, end to end
 
 ```sh
-RBW_NG=~/src/rbw-ng tools/e2e            # builds rbw-ng into target/rbw-ng
-RBW_NG=~/src/rbw-ng tools/e2e --no-build
+tools/e2e                                # the pinned rbw-ng, built into target/rbw-ng
+RBW_NG=~/src/rbw-ng tools/e2e            # an rbw-ng checkout of yours instead
+tools/e2e --no-build
 ```
+
+Without `RBW_NG`, `tools/e2e` fetches the commit that `packaging/rbw-ng.env`
+pins into `target/rbw-ng-src`, once (see [AGENTS.md](../AGENTS.md)).
+Vaultwarden is the release pinned in `tools/e2e`; `VAULTWARDEN_IMAGE` names
+another, such as `vaultwarden/server:latest`, which the nightly canary runs.
 
 `tools/e2e --app path/to/bin/rbw-desktop` drives a packaged app instead,
 on the `rbw` it bundles, with none on `PATH`, and checks that the agent
@@ -149,7 +155,7 @@ after any change to how the app calls the backend.
 
 ```sh
 tools/footprint                # release build: binary, launch to window, memory idle
-tools/footprint --binary target/dist/rbw-desktop
+tools/footprint --binary target/release/rbw-desktop
 ```
 
 `tools/footprint` runs the demo on the private display: the size of the
@@ -179,28 +185,29 @@ Measure it again before changing the README's numbers.
   for Bitwarden's sign-in form. Fastwarden's first frame is there after
   120 ms.
 
-The packages are built with the `dist` profile, the release profile with a
-whole-program LTO, which trims 7% off the binary and takes three times as
-long to build. Most of the rest is GPUI's and the menu bar item's: D-Bus
+The packages are built with the release profile (thin LTO, one codegen
+unit, stripped), the binary that `tools/footprint` measures. Most of its
+size is GPUI's and the menu bar item's: D-Bus
 (zbus), wgpu and naga, the Secret Service client, and every image format of
 the `image` crate, which GPUI turns on.
 
 ## Packages
 
 ```sh
-RBW_NG=~/src/rbw-ng packaging/linux/package.sh    # target/packages: .tar.xz and .deb
+packaging/linux/package.sh                        # target/packages: .tar.xz and .deb
 packaging/linux/check.sh                          # install and run them in containers
-RBW_NG=~/src/rbw-ng packaging/macos/bundle.sh     # on a Mac: Fastwarden.app and a .dmg
-RBW_NG=~/src/rbw-ng packaging/macos/bundle.sh --dry-run --universal   # its layout, anywhere
+packaging/macos/bundle.sh                         # on a Mac: Fastwarden.app and a .dmg
+packaging/macos/bundle.sh --dry-run --universal   # its layout, anywhere
 packaging/icon/render.py                          # after changing the icon
 ```
 
-Every package bundles `rbw` and `rbw-agent`, built from the rbw-ng checkout
-in `RBW_NG` (only read; built into `target/package/rbw-ng`) where the app
+Every package bundles `rbw` and `rbw-agent`, built from the rbw-ng that
+`packaging/rbw-ng.env` pins (fetched into `target/rbw-ng-src`), or from the
+checkout in `RBW_NG` (only read), into `target/rbw-ng`, where the app
 finds them (`crates/core/README.md`): off `PATH`, until the command line
-tool links the terminal's `rbw` to them. Releases bundle the revision in
-`packaging/rbw-ng-revision`; the scripts say when the checkout is at
-another. `packaging/lib.sh` holds what the scripts share: the app's id, name
+tool links the terminal's `rbw` to them. The scripts say when `RBW_NG` is
+at another commit than the pinned one. `tools/lib/rbw-ng.sh` finds the
+checkout; `packaging/lib.sh` holds what the scripts share: the app's id, name
 and version, read from the code, the rbw-ng build, and the licences every
 package carries: ours, rbw-ng's, the Inter font's, the Rust crates' of both
 as cargo-about lists them (`packaging/licenses`), and a `copyright` file
@@ -214,7 +221,7 @@ Linux theme's PNGs and `AppIcon.icns`, which are committed. Look at the
 16-pixel icon after any change. The menu bar item's icon is
 `crates/app/assets/menu-bar-symbolic.svg`.
 
-**Linux.** `package.sh` builds the `dist` binary and lays out a prefix:
+**Linux.** `package.sh` builds the release binary and lays out a prefix:
 `bin/rbw-desktop`, `libexec/rbw-desktop/{rbw,rbw-agent}`, the desktop file
 and AppStream metadata from `packaging/linux`, the icons and
 `share/doc/rbw-desktop`. The tarball is that prefix and unpacks into
@@ -253,14 +260,45 @@ LocalAuthentication needs none. `tools/smoke-macos` runs a built app on the
 demo for CI and keeps screenshots and logs. Without a Mac, `--dry-run`
 lays the bundle out from stand-in executables and checks it.
 
+`bundle.sh` works in two halves, which the release runs on two runners so
+that the one with the signing secrets builds and runs nothing:
+`--build-only STAGE` builds the app, `rbw` and `rbw-agent` for each
+architecture (one `cargo build` for both), checks `rbw` and writes the
+licences into STAGE; `--package-only STAGE` joins them with `lipo`, lays
+out and checks the bundle, signs, notarizes and makes the image, with no
+cargo at all. Without either it does both. `--dry-run` goes with either.
+
 ## Continuous integration and releases
 
-`.github/workflows/ci.yaml` runs on every push to main and pull request:
-formatting, clippy, `tools/check-macos`, `cargo deny`, shellcheck and the
-metadata validators; the tests; a build, the tests and `tools/smoke-macos`
-on a macOS runner; `tools/e2e` against Vaultwarden; the Linux packages with
-`packaging/linux/check.sh` and the macOS dry run. Pushes to main also build
-the macOS bundle and its .dmg, signed ad hoc.
+`.github/workflows/ci.yaml` runs on every push to main and pull request,
+and for each release:
+
+* `check`: formatting, clippy, `tools/check-macos`, `cargo deny`, the pin
+  (`tools/check-rbw-ng-pin`), shellcheck and the metadata validators, then
+  the tests;
+* `e2e`: `tools/e2e` against Vaultwarden, on the pinned rbw-ng;
+* `package`: the Linux packages with `packaging/linux/check.sh` and the
+  macOS dry runs; on a pull request only when it touches `packaging`, a
+  `Cargo.toml`, `Cargo.lock`, the crates' assets or `.github`;
+* `macos`: a build, clippy, the tests and `tools/smoke-macos` on a macOS
+  runner;
+* `ci-ok`, the one check main requires: the others passed (`package` may
+  have been skipped) and the pinned rbw-ng commit is on rbw-ng's main. On a
+  pull request it lets through a macOS job that GitHub cancelled before it
+  got a runner, with a warning: run it again before merging.
+
+Only pushes to main save the build caches (`Swatinem/rust-cache`); pull
+requests, tags and `mac-check` only read them, and releases build from
+nothing. The actions are pinned to commits, which Dependabot proposes to
+update every week.
+
+Two scheduled workflows report through issues, one open issue each at
+most: `canary.yaml` runs `tools/e2e` on rbw-ng's main and Vaultwarden's
+latest image every night that either repository's main changed;
+`drift-check.yaml` opens
+"Bump bundled rbw-ng to X.Y.Z", with the command, when rbw-ng publishes a
+release that `packaging/rbw-ng.env` doesn't pin, and closes it once it
+does.
 
 `.github/workflows/mac-check.yaml` runs on pushes to a branch named
 `mac-check` and on request: it builds the app on the macOS runner and
@@ -271,34 +309,44 @@ vault, Settings, the lock screen, the panel, the New Item sheet, the lock
 screen with Touch ID (the demo's) and the vault behind another app. Download them with `gh run download RUN -n mac-check`. The runner
 draws no blur, so materials show as their solid colours there; its
 display is 1024 by 768 at 1x. The jobs share
-`.github/actions/setup`: the system libraries, the pinned Rust, a cache, and
-rbw-ng at the pinned revision, which must be pushed to GitHub.
+`.github/actions/setup`: the system libraries, the pinned Rust, the pinned
+rbw-ng in `rbw-ng` (with `RBW_NG` and `RBW_NG_TARGET_DIR` set for the
+scripts) and the cache.
 
-To release:
+To release (see [AGENTS.md](../AGENTS.md)):
 
-1. Set the version in `Cargo.toml` (`cargo update -w` carries it to
-   `Cargo.lock`) and add a `<release>` to `packaging/linux/*.metainfo.xml`. Update `packaging/rbw-ng-revision` if
-   the app needs a newer rbw-ng.
-2. Move what changed into a section for the version in `CHANGELOG.md`.
-   The release's notes are that section (`packaging/release-notes.sh`).
-3. Commit, wait for CI, then push a tag of the bare version, such as
-   `0.0.1`.
-4. `.github/workflows/release.yaml` builds the universal .dmg and the Linux
-   packages for x86_64 and arm64, checks them (the Linux ones end to end
-   against Vaultwarden, on the rbw they bundle), publishes them as a GitHub
-   release, and pushes the cask that `packaging/homebrew/cask.sh` writes to
-   `Casks/fastwarden.rb` in
+1. `tools/release X.Y.Z`: it checks the tree, the changelog and the pin,
+   sets the version in `Cargo.toml` and `Cargo.lock`, dates the
+   changelog's Unreleased section and adds a `<release>` to
+   `packaging/linux/*.metainfo.xml`. The release's notes are that section
+   (`packaging/release-notes.sh`).
+2. Merge that in a pull request, then push a tag of the bare version on
+   main's commit, such as `0.2.0`.
+3. `.github/workflows/release.yaml` checks the tag against the version and
+   the pin against a published rbw-ng release, runs all of CI, builds the
+   Linux packages for x86_64 and arm64 and checks them end to end on the
+   rbw they bundle, builds the universal app on one Mac, signs and
+   notarizes it on another (the `signing` environment, which builds and
+   runs nothing), and runs it from its .dmg on a third, one at a time. It
+   then drafts the GitHub release. Approving the `release` environment
+   publishes it and pushes the cask that `packaging/homebrew/cask.sh`
+   writes to `Casks/fastwarden.rb` in
    [TimotheFCN/homebrew-tap](https://github.com/TimotheFCN/homebrew-tap).
+   `gh workflow run release.yaml --ref X.Y.Z` runs it again; it replaces
+   a draft's files, never a published release's.
 
 The files of a release carry no version in their names, so that the
 README's links to `releases/latest/download/…` always lead to the newest.
 
-The .dmg is signed with a Developer ID and notarized when the repository
-has the secrets the workflow lists, and signed ad hoc otherwise. While it
-is ad hoc, macOS blocks the first launch of a downloaded copy, and the
-README, the release's notes and the cask say how to open it. Without the
-`HOMEBREW_TAP_TOKEN` secret the workflow keeps the cask as an artifact
-(`homebrew-cask`) to push by hand.
+The .dmg is signed with a Developer ID and notarized unless the repository
+variable `ENABLE_MACOS_SIGNING` is `false`, in which case it is signed ad
+hoc. With signing on, a missing secret fails the release. While it is ad
+hoc, macOS blocks the first launch of a downloaded copy, and the README,
+the release's notes and the cask say how to open it. With
+`ENABLE_HOMEBREW` set to `false` the workflow only keeps the cask as an
+artifact (`homebrew-cask`) to push by hand; otherwise a
+`HOMEBREW_TAP_TOKEN` that can't push to the tap stops the release before
+it is published.
 
 ## Patterns
 

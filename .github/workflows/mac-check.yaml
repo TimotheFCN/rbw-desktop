@@ -28,17 +28,21 @@ defaults:
 jobs:
   shots:
     runs-on: macos-26
+    timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: rbw-desktop
           persist-credentials: false
       - uses: ./rbw-desktop/.github/actions/setup
+        with:
+          # a branch of screenshots never saves the cache others use
+          cache-save: "false"
       - run: sw_vers && system_profiler SPDisplaysDataType | grep -i resolution || true
       - run: cargo build --locked -p rbw-desktop
       - name: Screenshots
         run: tools/mac-check target/debug/rbw-desktop target/shots/mac-check
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: mac-check

@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Prepares release X.Y.Z in a clean tree, without committing or pushing:
+# the version in Cargo.toml and Cargo.lock, the changelog's Unreleased
+# section moved under the version and today's date, and a <release> in the
+# AppStream metadata. It first checks that the changelog has something to
+# release and that packaging/rbw-ng.env pins a published rbw-ng release
+# (tools/check-rbw-ng-pin --release), then prints what to run next. See
+# AGENTS.md.
+#
+#     tools/release X.Y.Z
+set -euo pipefail
+
+[[ $# -eq 1 ]] || { echo "usage: tools/release X.Y.Z" >&2; exit 2; }
+new=$1
+[[ $new =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "$new isn't a version such as 0.2.0" >&2; exit 2; }
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+fail() { echo "$*" >&2; exit 1; }
+
+[[ -z $(git status --porcelain) ]] || fail "commit or stash your changes first: the tree isn't clean"
+git rev-parse -q --verify "refs/tags/$new" >/dev/null && fail "tag $new already exists"
+current=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+[[ $current != "$new" && $(printf '%s\n' "$current" "$new" | sort -V | tail -1) == "$new" ]] ||
+	fail "$new isn't later than the current version, $current"
+grep -qxF '## [Unreleased]' CHANGELOG.md || fail 'CHANGELOG.md has no "## [Unreleased]" section'
+grep -qF "## [$new]" CHANGELOG.md && fail "CHANGELOG.md already has a section for $new"
+unreleased=$(awk '/^## \[Unreleased\]$/ { on = 1; next } on && /^## \[/ { exit } on && NF' CHANGELOG.md)
+[[ -n $unreleased ]] || fail 'nothing to release: "## [Unreleased]" in CHANGELOG.md is empty'
+tools/check-rbw-ng-pin --release
+
+date=$(date -u +%Y-%m-%d)
+# the first version line is the workspace's, which every crate inherits
+awk -v old="version = \"$current\"" -v new="version = \"$new\"" '
+	!done && $0 == old { $0 = new; done = 1 } { print }
+' Cargo.toml >Cargo.toml.new
+mv Cargo.toml.new Cargo.toml
+cargo update --quiet --workspace
+awk -v heading="## [$new] - $date" '
+	{ print }
+	$0 == "## [Unreleased]" { print ""; print heading }
+' CHANGELOG.md >CHANGELOG.md.new
+mv CHANGELOG.md.new CHANGELOG.md
+for metainfo in packaging/linux/*.metainfo.xml; do
+	awk -v version="$new" -v date="$date" '
+		{ print }
+		/^ *<releases>$/ {
+			print "    <release version=\"" version "\" date=\"" date "\">"
+			print "      <url type=\"details\">https://github.com/TimotheFCN/rbw-desktop/releases/tag/" version "</url>"
+			print "    </release>"
+		}
+	' "$metainfo" >"$metainfo.new"
+	mv "$metainfo.new" "$metainfo"
+done
+
+git --no-pager diff --stat
+cat <<EOF
+
+Fastwarden $new is ready to commit. Read the changelog's new section (it
+is the release's notes), then:
+
+    git switch -c release/$new
+    git commit -am "Version $new"
+    git push -u origin release/$new
+    gh pr create --fill
+
+Once CI passes and it is merged, tag main's commit:
+
+    git fetch origin
+    git tag $new origin/main
+    git push origin $new
+
+The release workflow then builds, checks and drafts the release, and waits
+for approval in the "release" environment to publish it and the cask.
+EOF

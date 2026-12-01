@@ -7,19 +7,20 @@
 #   ~/.local;
 # - rbw-desktop_DEBARCH.deb, the same files under /usr.
 #
-# Both bundle rbw and rbw-agent, built from the rbw-ng checkout in $RBW_NG,
-# in libexec/rbw-desktop: off PATH, where the app finds them. The binaries
-# link only to what every desktop has, and to the glibc of the machine that
-# builds them or a later one. See docs/DEVELOPMENT.md.
+# Both bundle rbw and rbw-agent, built from the rbw-ng of
+# packaging/rbw-ng.env (or the checkout in $RBW_NG), in libexec/rbw-desktop:
+# off PATH, where the app finds them. The binaries link only to what every
+# desktop has, and to the glibc of the machine that builds them or a later
+# one. See docs/DEVELOPMENT.md.
 #
-#     RBW_NG=path/to/rbw-ng packaging/linux/package.sh [--no-build]
+#     [RBW_NG=path/to/rbw-ng] packaging/linux/package.sh [--no-build]
 set -euo pipefail
 
 build=1
 case ${1:-} in
 "") ;;
 --no-build) build=0 ;;
-*) echo "usage: RBW_NG=path/to/rbw-ng packaging/linux/package.sh [--no-build]" >&2; exit 2 ;;
+*) echo "usage: [RBW_NG=path/to/rbw-ng] packaging/linux/package.sh [--no-build]" >&2; exit 2 ;;
 esac
 [[ $(uname -s) == Linux ]] || { echo "packaging/linux/package.sh runs on Linux" >&2; exit 1; }
 
@@ -27,6 +28,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 export PATH="$HOME/.cargo/bin:$PATH" CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-8}
 # shellcheck source=packaging/lib.sh
 source "$root/packaging/lib.sh"
+rbw_ng_checkout
 
 arch=$(uname -m)
 case $arch in
@@ -36,7 +38,7 @@ aarch64) deb_arch=arm64 ;;
 esac
 target=$arch-unknown-linux-gnu
 if ((build)); then
-	cargo build --quiet --locked --profile dist --manifest-path "$root/Cargo.toml" -p rbw-desktop
+	cargo build --quiet --locked --release --manifest-path "$root/Cargo.toml" -p rbw-desktop
 	rbw_ng_build "$target"
 fi
 rbw_ng=$(rbw_ng_dir "$target")
@@ -53,7 +55,7 @@ rm -f "$dist/$name".tar.* "$dist/rbw-desktop_$deb_arch".deb*
 
 # The prefix: what both packages hold.
 prefix=$work/$name
-install -D -m 755 "$root/target/dist/rbw-desktop" "$prefix/bin/rbw-desktop"
+install -D -m 755 "$root/target/release/rbw-desktop" "$prefix/bin/rbw-desktop"
 install -D -m 755 -t "$prefix/libexec/rbw-desktop" "$rbw_ng/rbw" "$rbw_ng/rbw-agent"
 install -D -m 644 -t "$prefix/share/applications" "$root/packaging/linux/$app_id.desktop"
 install -D -m 644 -t "$prefix/share/metainfo" "$root/packaging/linux/$app_id.metainfo.xml"
