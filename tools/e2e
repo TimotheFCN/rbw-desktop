@@ -4,10 +4,13 @@
 # display, and checks each step with the rbw command line. See
 # docs/DEVELOPMENT.md.
 #
-#     RBW_NG=~/src/rbw-ng tools/e2e
+#     [RBW_NG=~/src/rbw-ng] [VAULTWARDEN_IMAGE=IMAGE] tools/e2e
 #
-# It builds rbw-ng's binaries into target/rbw-ng (the checkout is only
-# read), or with --app drives a packaged app on the rbw it bundles, starts Vaultwarden in Docker on 127.0.0.1, makes two accounts (the
+# It builds the rbw-ng of packaging/rbw-ng.env, or the checkout in RBW_NG
+# (only read), into target/rbw-ng, or with --app drives a packaged app on
+# the rbw it bundles. It starts Vaultwarden in Docker on 127.0.0.1, the
+# release pinned below unless VAULTWARDEN_IMAGE names another (the nightly
+# canary takes vaultwarden/server:latest), makes two accounts (the
 # first with items shared through an organization, among them some that ask
 # for the master password again), and runs the app with a private HOME, so
 # that no profile, ssh or systemd setup of yours is touched: a stand-in
@@ -17,7 +20,7 @@
 set -euo pipefail
 
 usage() {
-	echo "usage: RBW_NG=path/to/rbw-ng tools/e2e [--no-build | --app path/to/bin/rbw-desktop]" >&2
+	echo "usage: [RBW_NG=path/to/rbw-ng] tools/e2e [--no-build | --app path/to/bin/rbw-desktop]" >&2
 	exit 2
 }
 
@@ -31,12 +34,16 @@ while [[ $# -gt 0 ]]; do
 	*) usage ;;
 	esac
 done
-: "${RBW_NG:?set RBW_NG to an rbw-ng checkout}"
+# A Vaultwarden release and its image index, for every architecture.
+vaultwarden=${VAULTWARDEN_IMAGE:-vaultwarden/server:1.37.5@sha256:4fe17f415f90087377d37c755e0ea3cf189dcc6794e49cdd2a9adbb4937d9e1f}
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 export PATH="$HOME/.cargo/bin:$PATH" CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-8}
+# shellcheck source=tools/lib/rbw-ng.sh
+source "$root/tools/lib/rbw-ng.sh"
+rbw_ng_checkout
 if ((build)); then
-	CARGO_TARGET_DIR=$root/target/rbw-ng cargo build --quiet --locked --release --bins \
+	CARGO_TARGET_DIR=$RBW_NG_TARGET_DIR cargo build --quiet --locked --release --bins \
 		--manifest-path "$RBW_NG/Cargo.toml"
 	cargo build --quiet --manifest-path "$root/Cargo.toml" -p rbw-desktop
 fi
@@ -50,7 +57,7 @@ if [[ -n $app ]]; then
 	unset RBW_DESKTOP_RBW
 else
 	app=$root/target/debug/rbw-desktop
-	rbw=$root/target/rbw-ng/release/rbw
+	rbw=$RBW_NG_TARGET_DIR/release/rbw
 	shots=$root/target/shots/e2e
 	export RBW_DESKTOP_RBW=$rbw
 fi
@@ -81,7 +88,7 @@ docker run -d --name "$container" -p "127.0.0.1:$port:80" \
 	-e SIGNUPS_ALLOWED=true -e I_REALLY_WANT_VOLATILE_STORAGE=true \
 	-e LOGIN_RATELIMIT_MAX_BURST=1000 -e LOGIN_RATELIMIT_SECONDS=1 \
 	-e UNAUTHENTICATED_RATELIMIT_MAX_BURST=1000 -e UNAUTHENTICATED_RATELIMIT_SECONDS=1 \
-	vaultwarden/server:latest >/dev/null
+	"$vaultwarden" >/dev/null
 server=http://127.0.0.1:$port
 for try in $(seq 60); do
 	curl -sf "$server/alive" >/dev/null && break

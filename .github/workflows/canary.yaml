@@ -1,0 +1,118 @@
+name: canary
+
+# Every night, when either repository's main changed in the last day, and
+# on request: tools/e2e on this main with rbw-ng's main and Vaultwarden's
+# latest image, to hear of a break before a release does. A failure opens
+# one issue, labelled ci, which later failures comment on and the next
+# pass closes.
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: canary
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  ISSUE: "Canary: tools/e2e fails on rbw-ng main and the latest Vaultwarden"
+
+jobs:
+  activity:
+    runs-on: ubuntu-24.04
+    outputs:
+      run: ${{ steps.commits.outputs.run }}
+    steps:
+      - id: commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [[ $EVENT == workflow_dispatch ]]; then
+            echo "run=true" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          run=false
+          for repo in "$GITHUB_REPOSITORY" TimotheFCN/rbw-ng; do
+            count=$(gh api "repos/$repo/commits?sha=main&since=$since&per_page=1" --jq length)
+            echo "$repo: $count commit(s) on main since $since"
+            ((count == 0)) || run=true
+          done
+          echo "run=$run" >>"$GITHUB_OUTPUT"
+
+  e2e:
+    needs: activity
+    if: needs.activity.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: rbw-desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: rbw-desktop
+          persist-credentials: false
+      - uses: ./rbw-desktop/.github/actions/setup
+        with:
+          apt: >-
+            xvfb xdotool xcompmgr hsetroot x11-utils imagemagick xclip mesa-vulkan-drivers
+            fonts-inter dbus-daemon python3-gi gir1.2-glib-2.0 python3-cryptography
+          rbw-ng: "true"
+          rbw-ng-ref: main
+      - run: VAULTWARDEN_IMAGE=vaultwarden/server:latest tools/e2e
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: canary-shots
+          path: rbw-desktop/target/shots/e2e
+          if-no-files-found: ignore
+
+  report:
+    needs: [activity, e2e]
+    if: always() && (needs.activity.result != 'success' || needs.activity.outputs.run == 'true')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Open or update the issue
+        if: needs.activity.result != 'success' || needs.e2e.result != 'success'
+        env:
+          ACTIVITY: ${{ needs.activity.result }}
+          E2E: ${{ needs.e2e.result }}
+        run: |
+          rbw_ng=$(git ls-remote https://github.com/TimotheFCN/rbw-ng.git refs/heads/main | cut -f1)
+          cat >"$RUNNER_TEMP/body.md" <<EOF
+          The nightly canary failed: $RUN_URL
+
+          - activity: $ACTIVITY, e2e: $E2E
+          - rbw-desktop main: $GITHUB_SHA
+          - rbw-ng main: $rbw_ng
+          - Vaultwarden: vaultwarden/server:latest
+
+          Its screenshots are the run's \`canary-shots\` artifact. Run \`tools/e2e\`
+          with \`RBW_NG\` at that rbw-ng commit and
+          \`VAULTWARDEN_IMAGE=vaultwarden/server:latest\` to see it locally.
+          EOF
+          .github/scripts/issue open "$ISSUE" ci "$RUNNER_TEMP/body.md"
+          exit 1
+      - name: Close the issue
+        if: needs.activity.result == 'success' && needs.e2e.result == 'success'
+        run: |
+          .github/scripts/issue close "$ISSUE" "The canary passes again: $RUN_URL"

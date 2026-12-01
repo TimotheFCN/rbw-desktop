@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Checks packaging/rbw-ng.env, the rbw-ng the packages bundle, at one of
+# three levels, each with the checks of --lint:
+#
+#     tools/check-rbw-ng-pin --lint      # offline: the file's form, and that
+#                                        # REQUIRED_RBW is RBW_NG_VERSION or older
+#     tools/check-rbw-ng-pin --pr        # RBW_NG_REV can be fetched from rbw-ng,
+#                                        # as any commit of it can, a pull
+#                                        # request's too: pull requests may pin it
+#     tools/check-rbw-ng-pin --merge     # RBW_NG_REV is on rbw-ng's main: what
+#                                        # main may pin
+#     tools/check-rbw-ng-pin --release   # RBW_NG_REV is the commit of tag
+#                                        # RBW_NG_VERSION, a published release
+#
+# The GitHub API calls of --release use GH_TOKEN or GITHUB_TOKEN when set.
+# See AGENTS.md.
+set -euo pipefail
+
+usage() { echo "usage: tools/check-rbw-ng-pin --lint | --pr | --merge | --release" >&2; exit 2; }
+[[ $# -eq 1 ]] || usage
+case $1 in
+--lint | --pr | --merge | --release) mode=${1#--} ;;
+*) usage ;;
+esac
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=tools/lib/rbw-ng.sh
+source "$root/tools/lib/rbw-ng.sh"
+
+fail() {
+	echo "::error::packaging/rbw-ng.env: $*" >&2
+	exit 1
+}
+
+rbw_ng_pin
+[[ $RBW_NG_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+	fail "RBW_NG_VERSION=$RBW_NG_VERSION isn't a version such as 1.19.0"
+[[ $RBW_NG_REV =~ ^[0-9a-f]{40}$ ]] ||
+	fail "RBW_NG_REV=$RBW_NG_REV isn't a whole commit id, 40 hexadecimal digits"
+required=$(sed -n 's/^pub const REQUIRED_RBW: &str = "\(.*\)";$/\1/p' "$root/crates/core/src/rbw.rs")
+[[ -n $required ]] || fail "can't read REQUIRED_RBW in crates/core/src/rbw.rs"
+version_le "$required" "$RBW_NG_VERSION" ||
+	fail "the app needs rbw-ng $required (REQUIRED_RBW), later than RBW_NG_VERSION=$RBW_NG_VERSION"
+pinned="rbw-ng $RBW_NG_VERSION ($RBW_NG_REV)"
+
+case $mode in
+lint) ;;
+pr)
+	scratch=$(mktemp -d)
+	trap 'rm -rf "$scratch"' EXIT
+	git init -q "$scratch"
+	git -C "$scratch" fetch -q --depth=1 --filter=tree:0 "$rbw_ng_url" "$RBW_NG_REV" 2>/dev/null ||
+		fail "RBW_NG_REV=$RBW_NG_REV isn't a commit of $rbw_ng_repo: push it there first"
+	;;
+merge)
+	history=$(rbw_ng_history)
+	trap 'rm -rf "$history"' EXIT
+	git -C "$history" fetch -q origin "$RBW_NG_REV" 2>/dev/null ||
+		fail "RBW_NG_REV=$RBW_NG_REV isn't a commit of $rbw_ng_repo: push it there first"
+	git -C "$history" merge-base --is-ancestor "$RBW_NG_REV" refs/heads/main ||
+		fail "RBW_NG_REV=$RBW_NG_REV isn't on $rbw_ng_repo's main yet. Merge its pull request," \
+			"then pin the commit on main: tools/bump-rbw-ng COMMIT, or tools/bump-rbw-ng VERSION"
+	;;
+release)
+	tagged=$(rbw_ng_tag_commit "$RBW_NG_VERSION")
+	[[ -n $tagged ]] || fail "$rbw_ng_repo has no tag $RBW_NG_VERSION"
+	[[ $tagged == "$RBW_NG_REV" ]] ||
+		fail "RBW_NG_REV=$RBW_NG_REV isn't the commit of tag $RBW_NG_VERSION, $tagged." \
+			"A release bundles a release of rbw-ng: tools/bump-rbw-ng $RBW_NG_VERSION"
+	release=$(github_api "repos/$rbw_ng_repo/releases/tags/$RBW_NG_VERSION" 2>/dev/null) ||
+		fail "$rbw_ng_repo has no published release $RBW_NG_VERSION, only the tag"
+	[[ $(json_field 'j["draft"]' <<<"$release") == False ]] ||
+		fail "$rbw_ng_repo's release $RBW_NG_VERSION is still a draft"
+	;;
+esac
+echo "ok   $pinned: --$mode"

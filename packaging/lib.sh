@@ -2,8 +2,13 @@
 # What the Linux and macOS packaging scripts share: the app's version and
 # id, the rbw and rbw-agent built from an rbw-ng checkout, and the licence
 # files every package carries. Source it from bash with $root set to the
-# repository and $RBW_NG to the rbw-ng checkout, which is only read.
+# repository, then call rbw_ng_checkout (tools/lib/rbw-ng.sh) before
+# anything that reads rbw-ng: the pinned rbw-ng, or the checkout in $RBW_NG,
+# which is only read.
 # shellcheck disable=SC2154 # root comes from the script that sources this
+
+# shellcheck source=tools/lib/rbw-ng.sh
+source "$root/tools/lib/rbw-ng.sh"
 
 # A string constant of the Rust code.
 rust_const() { sed -n "s/^pub const $1: &str = \"\(.*\)\";\$/\1/p" "$root/$2"; }
@@ -15,22 +20,15 @@ version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -1)
 	echo "can't read the app's id, name, version or REQUIRED_RBW" >&2
 	exit 1
 }
-: "${RBW_NG:?set RBW_NG to an rbw-ng checkout}"
-RBW_NG=$(cd "$RBW_NG" && pwd)
 
-# The rbw-ng revision the release workflow bundles, and the one at hand.
-pinned_rbw_ng=$(<"$root/packaging/rbw-ng-revision")
-rbw_ng_revision=$(git -C "$RBW_NG" rev-parse HEAD 2>/dev/null || echo unknown)
-if [[ $rbw_ng_revision != "$pinned_rbw_ng" ]]; then
-	echo "note: $RBW_NG is at $rbw_ng_revision, not the pinned $pinned_rbw_ng" >&2
-fi
-
-# Builds rbw and rbw-agent for a target, stripped, into rbw_ng_dir.
+# Builds rbw and rbw-agent for each target given, stripped, into rbw_ng_dir.
 rbw_ng_build() {
-	CARGO_TARGET_DIR=$root/target/package/rbw-ng cargo build --quiet --locked --release --bins \
-		--config 'profile.release.strip = true' --target "$1" --manifest-path "$RBW_NG/Cargo.toml"
+	local target targets=()
+	for target in "$@"; do targets+=(--target "$target"); done
+	CARGO_TARGET_DIR=$RBW_NG_TARGET_DIR cargo build --quiet --locked --release --bins \
+		--config 'profile.release.strip = true' "${targets[@]}" --manifest-path "$RBW_NG/Cargo.toml"
 }
-rbw_ng_dir() { echo "$root/target/package/rbw-ng/$1/release"; }
+rbw_ng_dir() { echo "$RBW_NG_TARGET_DIR/$1/release"; }
 
 # Fails unless the rbw in this folder is rbw-ng REQUIRED_RBW or later, for
 # the binaries this machine can run.

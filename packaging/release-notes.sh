@@ -33,4 +33,7 @@ macOS says it can't check the app. That is expected for now. Open System
 Settings, Privacy & Security, and choose Open Anyway next to Fastwarden.
 EOF_NOTES
 fi
-printf '\nBuilt with rbw-ng at revision %s.\n' "$(cat packaging/rbw-ng-revision)"
+rbw_ng_version=$(sed -n 's/^RBW_NG_VERSION=//p' packaging/rbw-ng.env)
+rbw_ng_rev=$(sed -n 's/^RBW_NG_REV=//p' packaging/rbw-ng.env)
+printf '\nBundles [rbw-ng %s](https://github.com/TimotheFCN/rbw-ng/releases/tag/%s) (%s).\n' \
+	"$rbw_ng_version" "$rbw_ng_version" "$(printf %s "$rbw_ng_rev" | cut -c1-7)"

@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Keeps one open issue per title for the scheduled workflows, which report
+# through issues: never a second one for the same thing. It runs gh with
+# GH_TOKEN (issues: write) and GH_REPO set.
+#
+#     .github/scripts/issue open TITLE LABEL BODY_FILE
+#         opens the issue, or comments on the open one of that title
+#     .github/scripts/issue ensure TITLE LABEL BODY_FILE
+#         opens the issue unless one of that title is open
+#     .github/scripts/issue close PREFIX COMMENT [KEEP_TITLE]
+#         closes, with the comment, every open issue whose title starts
+#         with PREFIX, except the one titled KEEP_TITLE
+set -euo pipefail
+
+usage() {
+	echo "usage: .github/scripts/issue open|ensure TITLE LABEL BODY_FILE | close PREFIX COMMENT [KEEP_TITLE]" >&2
+	exit 2
+}
+
+# The open issues, a number and a title per line.
+open_issues() {
+	gh issue list --state open --limit 500 --json number,title --jq '.[] | "\(.number)\t\(.title)"'
+}
+
+case ${1:-} in
+open | ensure)
+	[[ $# -eq 4 ]] || usage
+	mode=$1 title=$2 label=$3 body=$4
+	number=$(open_issues | awk -F'\t' -v title="$title" '$2 == title { print $1; exit }')
+	if [[ -n $number && $mode == ensure ]]; then
+		echo "#$number is open: $title"
+	elif [[ -n $number ]]; then
+		gh issue comment "$number" --body-file "$body"
+		echo "commented on #$number, $title"
+	else
+		gh label create "$label" --color d93f0b >/dev/null 2>&1 || true
+		gh issue create --title "$title" --label "$label" --body-file "$body"
+	fi
+	;;
+close)
+	[[ $# -eq 3 || $# -eq 4 ]] || usage
+	prefix=$2 comment=$3 keep=${4:-}
+	open_issues | while IFS=$'\t' read -r number title; do
+		if [[ $title == "$prefix"* && $title != "$keep" ]]; then
+			gh issue close "$number" --comment "$comment"
+			echo "closed #$number, $title"
+		fi
+	done
+	;;
+*) usage ;;
+esac
