@@ -90,7 +90,7 @@ jobs:
           rust-components: clippy,rustfmt
           rust-targets: aarch64-apple-darwin
           cache-save: ${{ env.CACHE_SAVE }}
-      - uses: cargo-bins/cargo-binstall@4b6fa09d0d1ef9740a0c332e31b9ae336f97efa0 # v1.28.0
+      - uses: cargo-bins/cargo-binstall@4d49f1d1ac88532b821c23d8f99c7ead3753d536 # v1.29.0
       - run: cargo binstall -y --locked cargo-deny@0.22.0
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
@@ -158,7 +158,7 @@ jobs:
           rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
           rbw-ng: "true"
           cache-save: ${{ env.CACHE_SAVE }}
-      - uses: cargo-bins/cargo-binstall@4b6fa09d0d1ef9740a0c332e31b9ae336f97efa0 # v1.28.0
+      - uses: cargo-bins/cargo-binstall@4d49f1d1ac88532b821c23d8f99c7ead3753d536 # v1.29.0
       - run: cargo binstall -y --locked cargo-about@0.9.3
       - run: packaging/linux/package.sh
       - name: Install and run on Ubuntu, Debian and Fedora
