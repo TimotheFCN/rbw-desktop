@@ -64,6 +64,11 @@ jobs:
   preflight:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tests_passed: ${{ steps.ci-check.outputs.passed }}
     steps:
       - name: A version tag
         working-directory: .
@@ -98,9 +103,34 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: tools/check-rbw-ng-pin --release
+      - name: Check whether CI already passed on this commit
+        id: ci-check
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=false
+          run_ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?head_sha=$GITHUB_SHA&status=completed&per_page=20" \
+            --jq '.workflow_runs[] | select(.conclusion == "success") | .id')
+          for run_id in $run_ids; do
+            ok=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?filter=latest&per_page=100" --paginate | jq -sr '
+              [.[].jobs // [] | .[]] as $jobs
+              | ($jobs | length > 0)
+                and ($jobs | all(.conclusion == "success"))
+                and ($jobs | any(.name == "macos"))
+                and ($jobs | any(.name == "ci-ok"))
+            ')
+            if [[ $ok == true ]]; then
+              echo "::notice::ci.yaml run $run_id already passed (including macos) on $GITHUB_SHA; skipping duplicate tests"
+              passed=true
+              break
+            fi
+          done
+          echo "passed=$passed" >>"$GITHUB_OUTPUT"
 
   tests:
     needs: preflight
+    if: needs.preflight.outputs.tests_passed != 'true'
     uses: ./.github/workflows/ci.yaml
     permissions:
       contents: read
@@ -108,6 +138,10 @@ jobs:
 
   linux:
     needs: [preflight, tests]
+    if: >-
+      !cancelled() &&
+      needs.preflight.result == 'success' &&
+      (needs.tests.result == 'success' || needs.tests.result == 'skipped')
     strategy:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
@@ -153,7 +187,11 @@ jobs:
   # from nothing, on a runner without secrets.
   macos-build:
     needs: [preflight, tests]
-    runs-on: macos-26
+    if: >-
+      !cancelled() &&
+      needs.preflight.result == 'success' &&
+      (needs.tests.result == 'success' || needs.tests.result == 'skipped')
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -182,7 +220,7 @@ jobs:
   # image of what macos-build made. Nothing here builds or runs it.
   macos-sign:
     needs: macos-build
-    runs-on: macos-26
+    runs-on: macos-15
     environment: signing
     timeout-minutes: 30
     outputs:
@@ -279,7 +317,7 @@ jobs:
   # The app as people get it: from the image, on both architectures.
   macos-smoke:
     needs: macos-sign
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 20
     env:
       NOTARIZED: ${{ needs.macos-sign.outputs.notarized }}
