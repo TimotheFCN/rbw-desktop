@@ -167,8 +167,9 @@ jobs:
         run: packaging/macos/bundle.sh --dry-run --universal
       - name: The macOS bundle's layout, built and packaged apart, as releases do
         run: |
-          packaging/macos/bundle.sh --dry-run --universal --build-only target/macos-stage
-          packaging/macos/bundle.sh --dry-run --universal --package-only target/macos-stage >/dev/null
+          stage=$RUNNER_TEMP/macos-stage
+          packaging/macos/bundle.sh --dry-run --universal --build-only "$stage"
+          packaging/macos/bundle.sh --dry-run --universal --package-only "$stage" >/dev/null
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-packages
@@ -178,7 +179,7 @@ jobs:
   # The first place the macOS code links and runs: build, test, then run
   # the demo and keep its log and a screenshot.
   macos:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

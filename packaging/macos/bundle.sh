@@ -96,7 +96,8 @@ fi
 
 dist=$root/target/packages
 work=$root/target/package/macos
-stage=${stage:-$root/target/package/macos-stage}
+default_stage=$root/target/package/macos-stage
+stage=${stage:-$default_stage}
 mkdir -p "$stage"
 stage=$(cd "$stage" && pwd)
 app=$work/$app_name.app
@@ -110,7 +111,7 @@ build_info() { printf 'version=%s\ntargets=%s\ndry_run=%s\n' "$version" "${targe
 # checked, and the licences.
 build_stage() {
 	local target program
-	if [[ -n $(ls -A "$stage") && ! -f $stage/build-info ]]; then
+	if [[ $stage != "$default_stage" && -n $(ls -A "$stage") && ! -f $stage/build-info ]]; then
 		echo "$stage isn't empty and isn't a stage this script made: it won't replace it" >&2
 		exit 1
 	fi
