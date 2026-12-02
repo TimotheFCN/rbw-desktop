@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-02
+
 ### Fixed
 
 * With rbw-ng 1.20.0, a save that reached the server while rbw
