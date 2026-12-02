@@ -4,7 +4,7 @@
 
 ### Fixed
 
-* With rbw-ng's next release, a save that reached the server while rbw
+* With rbw-ng 1.20.0, a save that reached the server while rbw
   couldn't refresh its local copy closes the editor and syncs, instead of
   leaving it open, where saving again would add a second item. An edit that
   rbw can't check for a newer change (no revision date before the first
