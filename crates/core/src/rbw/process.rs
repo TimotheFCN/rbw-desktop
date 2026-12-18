@@ -441,6 +441,10 @@ fn error_from(error: JsonError) -> Error {
         // local copy from before rbw-ng 1.19: a sync fixes it, as for a
         // conflict
         "missing_revision" => Error::Conflict,
+        // rbw read a value from its local copy that the agent no longer
+        // knows, as when a sync changes the item during the command (rbw-ng
+        // after 1.20): a sync fixes it, as for a conflict
+        "stale_value" => Error::Conflict,
         "local_state" => Error::SavedNotSynced,
         "forbidden" => Error::ReadOnly,
         "invalid_input" => Error::InvalidItem(error.message),
@@ -503,6 +507,10 @@ mod tests {
         );
         assert_eq!(
             error_from(r#"{"code":"missing_revision","message":"m"}"#),
+            Error::Conflict
+        );
+        assert_eq!(
+            error_from(r#"{"code":"stale_value","message":"m"}"#),
             Error::Conflict
         );
         assert_eq!(

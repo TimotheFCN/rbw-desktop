@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+* With rbw-ng after 1.20.0, an item that changed on another device while
+  rbw was reading it asks for a sync, as a conflict does, instead of
+  showing "Something went wrong."
+
 ## [0.2.0] - 2026-12-02
 
 ### Fixed
