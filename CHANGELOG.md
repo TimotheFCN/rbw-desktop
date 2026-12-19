@@ -7,6 +7,10 @@
 * With rbw-ng after 1.20.0, an item that changed on another device while
   rbw was reading it asks for a sync, as a conflict does, instead of
   showing "Something went wrong."
+* rbw variables set where the app was started no longer reach the `rbw`
+  it runs. With `RBW_UNLOCK=device` set there, a locked vault made the app
+  wait for device approval instead of asking for the master password, and
+  an `RBW_CODE` there was sent as a two-step code.
 
 ## [0.2.0] - 2026-12-02
 
