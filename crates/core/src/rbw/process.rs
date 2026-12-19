@@ -16,6 +16,22 @@ use crate::{AccountId, Error, REQUIRED_RBW, Result, TwoStepMethod};
 /// Overrides where to find `rbw`: the path of the binary.
 pub const RBW_ENV: &str = "RBW_DESKTOP_RBW";
 
+/// The variables `rbw` reads (see rbw-ng's docs/scripting.md). The app
+/// sets the ones it needs for each call and clears the others; `RBW_AGENT`
+/// stays cleared because `rbw` must start the `rbw-agent` beside it.
+const RBW_VARIABLES: [&str; 10] = [
+    "RBW_AGENT",
+    "RBW_CLIENT_ID",
+    "RBW_CLIENT_SECRET",
+    "RBW_CODE",
+    "RBW_ERROR_FORMAT",
+    "RBW_NONINTERACTIVE",
+    "RBW_PROFILE",
+    "RBW_SESSION",
+    "RBW_TTY",
+    "RBW_UNLOCK",
+];
+
 /// How long a call may take: local calls answer in milliseconds, but the
 /// first one may start the agent, and calls that reach the server wait for
 /// it.
@@ -150,6 +166,33 @@ impl Rbw {
         self.run_within(profile, args, stdin, env, wait.limit())
     }
 
+    /// The command for one call. Every variable that changes how `rbw`
+    /// runs is the app's to choose, so none comes from the environment the
+    /// app started in: a `RBW_UNLOCK=device` there would make calls wait for
+    /// device approval instead of reporting a locked vault, and an
+    /// `RBW_CODE` would be sent as a two-step code.
+    fn command<S: AsRef<OsStr>>(
+        &self,
+        profile: Option<&AccountId>,
+        args: &[S],
+        env: &[(&str, &str)],
+    ) -> Command {
+        let mut command = Command::new(&self.path);
+        for name in RBW_VARIABLES {
+            command.env_remove(name);
+        }
+        command
+            .args(args)
+            .envs(env.iter().copied())
+            .env("RBW_NONINTERACTIVE", "1")
+            .env("RBW_ERROR_FORMAT", "json");
+        // the default profile is the one without RBW_PROFILE
+        if let Some(profile) = profile.filter(|profile| !profile.is_default()) {
+            command.env("RBW_PROFILE", profile.profile());
+        }
+        command
+    }
+
     fn run_within<S: AsRef<OsStr>>(
         &self,
         profile: Option<&AccountId>,
@@ -158,15 +201,8 @@ impl Rbw {
         env: &[(&str, &str)],
         limit: Duration,
     ) -> Result<Zeroizing<Vec<u8>>, Failure> {
-        let mut command = Command::new(&self.path);
+        let mut command = self.command(profile, args, env);
         command
-            .args(args)
-            .envs(env.iter().copied())
-            .env("RBW_NONINTERACTIVE", "1")
-            .env("RBW_ERROR_FORMAT", "json")
-            .env_remove("RBW_SESSION")
-            // rbw starts the rbw-agent beside it, which must be its own
-            .env_remove("RBW_AGENT")
             .stdin(if stdin.is_some() {
                 Stdio::piped()
             } else {
@@ -174,10 +210,6 @@ impl Rbw {
             })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        match profile.filter(|profile| !profile.is_default()) {
-            Some(profile) => command.env("RBW_PROFILE", profile.profile()),
-            None => command.env_remove("RBW_PROFILE"),
-        };
         // from the start: a stalled rbw may not even read its input
         let deadline = Instant::now() + limit;
         let mut child = command.spawn().map_err(|error| match error.kind() {
@@ -600,6 +632,59 @@ mod tests {
         let output = read_all(Some(std::io::Cursor::new(input.clone())));
         assert_eq!(*output, input);
         assert!(read_all(None::<std::io::Empty>).is_empty());
+    }
+
+    #[test]
+    fn rbw_gets_only_the_variables_the_app_chooses() {
+        let rbw = Rbw::at(PathBuf::from("/bin/true"));
+        let variables = |command: &Command| -> Vec<(String, Option<String>)> {
+            let mut variables: Vec<_> = command
+                .get_envs()
+                .map(|(name, value)| {
+                    (
+                        name.to_string_lossy().into_owned(),
+                        value.map(|value| value.to_string_lossy().into_owned()),
+                    )
+                })
+                .filter(|(name, _)| name.starts_with("RBW_"))
+                .collect();
+            variables.sort();
+            variables
+        };
+        let cleared = |set: &[(&str, &str)]| -> Vec<(String, Option<String>)> {
+            let mut expected: Vec<_> = RBW_VARIABLES
+                .iter()
+                .map(|name| {
+                    let value = set
+                        .iter()
+                        .find(|(set, _)| set == name)
+                        .map(|(_, value)| (*value).to_string());
+                    ((*name).to_string(), value)
+                })
+                .collect();
+            expected.sort();
+            expected
+        };
+
+        // a call for the default profile sets only what every call needs
+        let command = rbw.command(None, &["list"], &[]);
+        assert_eq!(
+            variables(&command),
+            cleared(&[("RBW_ERROR_FORMAT", "json"), ("RBW_NONINTERACTIVE", "1")])
+        );
+
+        // what a call passes goes through, and so does its profile
+        let profile = AccountId::new("work".to_string());
+        let command = rbw.command(Some(&profile), &["login"], &[("RBW_CODE", "123456")]);
+        assert_eq!(
+            variables(&command),
+            cleared(&[
+                ("RBW_CODE", "123456"),
+                ("RBW_ERROR_FORMAT", "json"),
+                ("RBW_NONINTERACTIVE", "1"),
+                ("RBW_PROFILE", profile.profile()),
+            ])
+        );
     }
 
     #[test]
