@@ -70,6 +70,9 @@
     <color type="primary" scheme_preference="dark">#0b3f8c</color>
   </branding>
   <releases>
+    <release version="0.3.0" date="2026-12-19">
+      <url type="details">https://github.com/TimotheFCN/rbw-desktop/releases/tag/0.3.0</url>
+    </release>
     <release version="0.2.0" date="2026-12-02">
       <url type="details">https://github.com/TimotheFCN/rbw-desktop/releases/tag/0.2.0</url>
     </release>
