@@ -2,22 +2,21 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-19
+
 ### Changed
 
-* Bundles rbw-ng 1.21.0, which works with Bitwarden's newer ("V2") account
-  encryption. Every bitwarden.com account created since November 2026 has
-  it, and the official apps move older accounts over; with rbw-ng 1.20.0,
-  these accounts couldn't log in.
+* Bundles rbw-ng 1.21.0, which works with Bitwarden's V2 account
+  encryption. All new bitwarden.com accounts use it, and 0.2.0 couldn't
+  log in to them.
 
 ### Fixed
 
-* With rbw-ng after 1.20.0, an item that changed on another device while
-  rbw was reading it asks for a sync, as a conflict does, instead of
-  showing "Something went wrong."
-* rbw variables set where the app was started no longer reach the `rbw`
-  it runs. With `RBW_UNLOCK=device` set there, a locked vault made the app
-  wait for device approval instead of asking for the master password, and
-  an `RBW_CODE` there was sent as a two-step code.
+* An item that changed on another device while it was being read asks for
+  a sync, instead of showing "Something went wrong."
+* `RBW_*` variables from your session no longer reach the app's `rbw`. With
+  `RBW_UNLOCK=device` set, a locked vault waited for device approval
+  instead of asking for the master password.
 
 ## [0.2.0] - 2026-12-02
 
