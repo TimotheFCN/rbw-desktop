@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Changed
+
+* Bundles rbw-ng 1.21.0, which works with Bitwarden's newer ("V2") account
+  encryption. Every bitwarden.com account created since November 2026 has
+  it, and the official apps move older accounts over; with rbw-ng 1.20.0,
+  these accounts couldn't log in.
+
 ### Fixed
 
 * With rbw-ng after 1.20.0, an item that changed on another device while
