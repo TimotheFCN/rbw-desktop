@@ -16,8 +16,9 @@ use rand::seq::IndexedRandom as _;
 use crate::{
     Account, AccountId, AccountSettings, Backend, CommandLineTool, Error, Folder, FolderId,
     GeneratorOptions, IconFormat, Item, ItemContent, ItemData, ItemId, ItemSummary, LockState,
-    LoginCode, OtherRbw, Preferences, Result, Secret, Server, SshAgentStatus, SshKeySummary,
-    SshService, SshUses, ToolState, TwoStepMethod, VerificationCode, WebsiteIcon, icon, ssh,
+    LoginCode, OtherRbw, Preferences, Result, Secret, Server, SignInWatch, SshAgentStatus,
+    SshKeySummary, SshService, SshUses, SsoPage, ToolState, TwoStepMethod, VerificationCode,
+    WebsiteIcon, icon, ssh,
 };
 
 /// A call to the backend, to make that one fail or wait.
@@ -74,6 +75,8 @@ struct State {
     fail_next: Option<Error>,
     failures: HashMap<Operation, Error>,
     offline: bool,
+    // how long the person takes in the browser
+    sso_wait: Duration,
     touch_id: bool,
     // the account whose SSH agent is installed
     ssh_agent: Option<AccountId>,
@@ -96,6 +99,7 @@ struct FakeAccount {
     registered: bool,
     last_use: Instant,
     last_sync: Option<SystemTime>,
+    sync_error: Option<Error>,
     settings: AccountSettings,
     items: Vec<Item>,
     folders: Vec<Folder>,
@@ -118,8 +122,9 @@ impl FakeBackend {
     /// The two-step and new device code the demo accepts. Signing in asks
     /// for a two-step code, or a new device code when the email has
     /// `+device@`, or to register the device first when it has `+apikey@`.
-    /// A self-hosted server whose address has `.invalid` in it is no
-    /// Bitwarden server.
+    /// With `+sso@`, it goes on in a browser, which nothing opens, and is
+    /// done after a while ([`FakeBackend::set_sso_wait`]). A self-hosted
+    /// server whose address has `.invalid` in it is no Bitwarden server.
     pub const CODE: &str = "123456";
     /// The API key that registers the device of every demo account.
     pub const API_KEY_ID: &str = "user.d3m0";
@@ -140,6 +145,7 @@ impl FakeBackend {
                 registered: true,
                 last_use: Instant::now(),
                 last_sync: Some(SystemTime::now() - Duration::from_secs(600)),
+                sync_error: None,
                 settings: AccountSettings {
                     lock_timeout: Duration::from_secs(3600),
                     touch_id: touch_id.then_some(true),
@@ -162,6 +168,7 @@ impl FakeBackend {
                 fail_next: None,
                 failures: HashMap::new(),
                 offline: false,
+                sso_wait: Duration::from_secs(20),
                 touch_id,
                 ssh_agent: Some(AccountId::new(demo::PERSONAL)),
                 ssh_supported: true,
@@ -223,6 +230,21 @@ impl FakeBackend {
     /// [`Error::Offline`]; the local copy of the vault still reads.
     pub fn set_offline(&self, offline: bool) {
         self.state().offline = offline;
+    }
+
+    /// How long the person takes to sign in in the browser.
+    pub fn set_sso_wait(&self, wait: Duration) {
+        self.state().sso_wait = wait;
+    }
+
+    /// Makes the account's last sync one from `ago`, and the ones since fail
+    /// with `error`. [`FakeBackend::fail`] or [`FakeBackend::set_offline`]
+    /// makes the next ones fail too.
+    pub fn stop_syncing(&self, account: &AccountId, ago: Duration, error: Error) {
+        if let Ok(account) = self.state().account_mut(account) {
+            account.last_sync = Some(SystemTime::now() - ago);
+            account.sync_error = Some(error);
+        }
     }
 
     /// Whether this computer has Touch ID. By default only on macOS.
@@ -335,6 +357,39 @@ impl FakeBackend {
         }
     }
 
+    // An account with +sso@ in its email goes on in a browser, as one with
+    // an organization's single sign-on does.
+    fn finish_in_browser(
+        &self,
+        account: &AccountId,
+        password: &Secret,
+        watch: &SignInWatch,
+    ) -> Result<()> {
+        let wait = {
+            let mut state = self.state();
+            let wait = state.sso_wait;
+            let account = state.account_mut(account)?;
+            if !account.uses_sso() || password.expose() != Self::PASSWORD {
+                return Ok(());
+            }
+            wait
+        };
+        if let Some(page) = SsoPage::new(
+            "https://vault.example.com/#/sso?clientId=cli\
+             &redirectUri=http%3A%2F%2Flocalhost%3A8065&state=demo&identifier=example",
+        ) {
+            watch.show(page);
+        }
+        let start = Instant::now();
+        while start.elapsed() < wait {
+            if watch.is_canceled() {
+                return Err(Error::Canceled);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
+
     fn online(&self, operation: Operation) -> Result<std::sync::MutexGuard<'_, State>> {
         let state = self.call(operation)?;
         if state.offline {
@@ -399,6 +454,7 @@ impl FakeAccount {
                 && self.settings.touch_id == Some(true)
                 && self.state == LockState::Locked,
             last_sync: self.last_sync,
+            sync_error: self.sync_error.clone(),
         }
     }
 
@@ -468,6 +524,10 @@ impl FakeAccount {
         Ok(())
     }
 
+    fn uses_sso(&self) -> bool {
+        self.state == LockState::SignedOut && self.email.contains("+sso@")
+    }
+
     fn sign_in(&mut self, password: &Secret, code: Option<&LoginCode>) -> Result<()> {
         if self.state != LockState::SignedOut {
             return self.unlock(password);
@@ -486,6 +546,7 @@ impl FakeAccount {
         // registering makes the device known
         let new_device = self.email.contains("+device@") && !self.registered;
         match code {
+            None if self.uses_sso() => {}
             None if new_device => return Err(Error::NewDeviceCodeRequired),
             None => {
                 return Err(Error::TwoStepRequired {
@@ -506,6 +567,7 @@ impl FakeAccount {
         self.touch_id_ready = true;
         self.last_use = Instant::now();
         self.last_sync = Some(SystemTime::now());
+        self.sync_error = None;
         Ok(())
     }
 
@@ -698,6 +760,7 @@ impl Backend for FakeBackend {
             registered: false,
             last_use: Instant::now(),
             last_sync: None,
+            sync_error: None,
             settings: AccountSettings {
                 lock_timeout: Duration::from_secs(3600),
                 touch_id: touch_id.then_some(false),
@@ -718,7 +781,9 @@ impl Backend for FakeBackend {
         account: &AccountId,
         password: &Secret,
         code: Option<&LoginCode>,
+        watch: &SignInWatch,
     ) -> Result<()> {
+        self.finish_in_browser(account, password, watch)?;
         self.online(Operation::SignIn)?
             .account_mut(account)?
             .sign_in(password, code)
@@ -742,7 +807,12 @@ impl Backend for FakeBackend {
         Ok(())
     }
 
-    fn send_email_code(&self, account: &AccountId, password: &Secret) -> Result<()> {
+    fn send_email_code(
+        &self,
+        account: &AccountId,
+        password: &Secret,
+        _: &SignInWatch,
+    ) -> Result<()> {
         let mut state = self.online(Operation::SendEmailCode)?;
         let account = state.account_mut(account)?;
         if account.state != LockState::SignedOut {
@@ -795,8 +865,14 @@ impl Backend for FakeBackend {
     }
 
     fn sync(&self, account: &AccountId) -> Result<()> {
-        self.online(Operation::Sync)?.unlocked(account)?.last_sync = Some(SystemTime::now());
-        Ok(())
+        let synced = self.online(Operation::Sync).map(drop);
+        let mut state = self.state();
+        let account = state.unlocked(account)?;
+        account.sync_error = synced.clone().err();
+        if synced.is_ok() {
+            account.last_sync = Some(SystemTime::now());
+        }
+        synced
     }
 
     fn items(&self, account: &AccountId) -> Result<Vec<ItemSummary>> {
@@ -1250,24 +1326,26 @@ mod tests {
         assert!(id.is_default());
         assert_eq!(fake.account(&id).unwrap().state, LockState::SignedOut);
         let password = Secret::from(FakeBackend::PASSWORD);
-        let Err(Error::TwoStepRequired { methods }) = fake.sign_in(&id, &password, None) else {
+        let watch = SignInWatch::default();
+        let Err(Error::TwoStepRequired { methods }) = fake.sign_in(&id, &password, None, &watch)
+        else {
             panic!("no two-step login");
         };
         assert!(methods.contains(&TwoStepMethod::Email));
-        fake.send_email_code(&id, &password).unwrap();
+        fake.send_email_code(&id, &password, &watch).unwrap();
         let wrong = LoginCode::TwoStep {
             method: TwoStepMethod::Email,
             code: "000000".into(),
         };
         assert_eq!(
-            fake.sign_in(&id, &password, Some(&wrong)),
+            fake.sign_in(&id, &password, Some(&wrong), &watch),
             Err(Error::WrongCode)
         );
         let right = LoginCode::TwoStep {
             method: TwoStepMethod::Email,
             code: FakeBackend::CODE.into(),
         };
-        fake.sign_in(&id, &password, Some(&right)).unwrap();
+        fake.sign_in(&id, &password, Some(&right), &watch).unwrap();
         assert_eq!(fake.account(&id).unwrap().state, LockState::Unlocked);
         assert!(fake.items(&id).unwrap().is_empty());
 
@@ -1276,7 +1354,7 @@ mod tests {
             .unwrap();
         assert_eq!(other.profile(), "sam-device-example-com");
         assert_eq!(
-            fake.sign_in(&other, &password, None),
+            fake.sign_in(&other, &password, None, &watch),
             Err(Error::NewDeviceCodeRequired)
         );
         assert_eq!(
@@ -1288,7 +1366,7 @@ mod tests {
             .add_account(&Server::BitwardenCom, "sam+apikey@example.com")
             .unwrap();
         assert_eq!(
-            fake.sign_in(&registering, &password, None),
+            fake.sign_in(&registering, &password, None, &watch),
             Err(Error::RegistrationRequired)
         );
         assert_eq!(
@@ -1302,7 +1380,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            fake.sign_in(&registering, &password, None),
+            fake.sign_in(&registering, &password, None, &watch),
             Err(Error::TwoStepRequired { .. })
         ));
         fake.remove_account(&id).unwrap();
@@ -1556,6 +1634,53 @@ mod tests {
             fake.cached_website_icon(&id, with_website).unwrap(),
             Some(None)
         );
+    }
+
+    #[test]
+    fn an_organizations_sign_in_goes_on_in_a_browser() {
+        let fake = FakeBackend::empty();
+        let id = fake
+            .add_account(&Server::BitwardenCom, "sam+sso@example.com")
+            .unwrap();
+        let password = Secret::from(FakeBackend::PASSWORD);
+        let (send, pages) = std::sync::mpsc::channel();
+        let watch = SignInWatch::new(move |page| send.send(page).unwrap());
+        // canceled while the person is in the browser, it signs in nobody
+        std::thread::scope(|scope| {
+            let signing_in = scope.spawn(|| fake.sign_in(&id, &password, None, &watch));
+            pages.recv().unwrap();
+            watch.cancel();
+            assert_eq!(signing_in.join().unwrap(), Err(Error::Canceled));
+        });
+        assert_eq!(fake.account(&id).unwrap().state, LockState::SignedOut);
+
+        fake.set_sso_wait(Duration::ZERO);
+        fake.sign_in(&id, &password, None, &SignInWatch::default())
+            .unwrap();
+        assert_eq!(fake.account(&id).unwrap().state, LockState::Unlocked);
+    }
+
+    #[test]
+    fn a_failed_sync_says_why_until_one_succeeds() {
+        let fake = unlocked();
+        let id = personal();
+        let day = Duration::from_secs(24 * 60 * 60);
+        fake.stop_syncing(&id, day, Error::NotSignedIn);
+        let before = fake.account(&id).unwrap();
+        assert_eq!(before.sync_error, Some(Error::NotSignedIn));
+        assert_eq!(before.state, LockState::Unlocked);
+
+        fake.set_offline(true);
+        assert_eq!(fake.sync(&id), Err(Error::Offline));
+        let failed = fake.account(&id).unwrap();
+        assert_eq!(failed.sync_error, Some(Error::Offline));
+        assert_eq!(failed.last_sync, before.last_sync);
+
+        fake.set_offline(false);
+        fake.sync(&id).unwrap();
+        let synced = fake.account(&id).unwrap();
+        assert_eq!(synced.sync_error, None);
+        assert!(synced.last_sync > before.last_sync);
     }
 
     #[test]

@@ -24,8 +24,8 @@ use process::{Failure, Rbw, Wait};
 use crate::{
     Account, AccountId, AccountSettings, Backend, CharacterClasses, Characters, CommandLineTool,
     Error, Folder, FolderId, GeneratorOptions, Item, ItemData, ItemId, ItemSummary, LockState,
-    LoginCode, OtherRbw, Preferences, Result, Secret, Server, SortOrder, SshAgentStatus,
-    SshService, SshUses, VerificationCode, WebsiteIcon, WindowPlace, icon,
+    LoginCode, OtherRbw, Preferences, Result, Secret, Server, SignInWatch, SortOrder,
+    SshAgentStatus, SshService, SshUses, VerificationCode, WebsiteIcon, WindowPlace, icon,
 };
 
 /// How many recently used items each account keeps.
@@ -613,6 +613,7 @@ fn account_from(id: AccountId, status: StatusJson) -> Account {
         },
         touch_id_ready: status.touch_id,
         last_sync: status.last_sync.as_deref().and_then(json::parse_time),
+        sync_error: status.sync_error.map(process::error_from),
     }
 }
 
@@ -679,6 +680,7 @@ impl Backend for RbwBackend {
         account: &AccountId,
         password: &Secret,
         code: Option<&LoginCode>,
+        watch: &SignInWatch,
     ) -> Result<()> {
         let method;
         let mut args = vec!["login", "--password-stdin"];
@@ -703,14 +705,8 @@ impl Backend for RbwBackend {
             .map(|code| ("RBW_CODE", code.as_str()))
             .into_iter()
             .collect();
-        self.rbw.run_with_env(
-            Some(account),
-            &args,
-            Some(password.expose().as_bytes()),
-            &env,
-            Wait::Network,
-        )?;
-        Ok(())
+        let password = password.expose().as_bytes();
+        Ok(self.rbw.sign_in(account, &args, password, &env, watch)?)
     }
 
     fn register_device(
@@ -736,17 +732,18 @@ impl Backend for RbwBackend {
         }
     }
 
-    fn send_email_code(&self, account: &AccountId, password: &Secret) -> Result<()> {
+    fn send_email_code(
+        &self,
+        account: &AccountId,
+        password: &Secret,
+        watch: &SignInWatch,
+    ) -> Result<()> {
         let args = ["login", "--password-stdin", "--method", "1", "--code", ""];
-        match self.rbw.run(
-            Some(account),
-            &args,
-            Some(password.expose().as_bytes()),
-            Wait::Network,
-        ) {
+        let password = password.expose().as_bytes();
+        match self.rbw.sign_in(account, &args, password, &[], watch) {
             Err(failure) if failure.code.as_deref() == Some("two_step_code_sent") => Ok(()),
             Err(failure) => Err(failure.error),
-            Ok(_) => Err(Error::Other("rbw logged in without a code".into())),
+            Ok(()) => Err(Error::Other("rbw logged in without a code".into())),
         }
     }
 

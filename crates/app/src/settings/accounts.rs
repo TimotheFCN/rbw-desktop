@@ -2,19 +2,22 @@
 //! sign in or out of, and Touch ID for each on a Mac that has it; and
 //! adding another, which the main window does.
 
+use std::time::SystemTime;
+
 use gpui::{
     AnyElement, App, Context, ElementId, Entity, IntoElement, ParentElement as _, Render,
     Styled as _, Subscription, Window, div, px, relative,
 };
 use rbw_desktop_core::{Account, LockState, Server};
 use rbw_desktop_ui::{
-    ActiveTheme as _, ButtonStyle, IconName, avatar, button, card, setting_row, switch,
+    ActiveTheme as _, ButtonStyle, IconName, avatar, button, card, icon, setting_row, switch,
 };
 
 use super::store::Store;
 use crate::accounts::{self, Accounts};
 use crate::alerts;
 use crate::backend;
+use crate::sync_trouble::SyncTrouble;
 use crate::window;
 
 pub struct AccountsPage {
@@ -99,6 +102,29 @@ impl AccountsPage {
             .and_then(|settings| settings.touch_id)
             .filter(|_| !signed_out);
         let mut card = card().row(header);
+        if let Some(trouble) = SyncTrouble::of(account, SystemTime::now()) {
+            card = card.row(
+                div()
+                    .flex()
+                    .gap(px(10.))
+                    .px(px(13.))
+                    .py(px(9.))
+                    .text_size(small)
+                    .line_height(relative(1.35))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(theme.colors.warning)
+                            .child(icon(IconName::Warning)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(format!("{}. {}", trouble.title, trouble.reason)),
+                    ),
+            );
+        }
         if let Some(on) = touch_id {
             let (store, account) = (self.store.clone(), account.id.clone());
             card = card.row(setting_row(

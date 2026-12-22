@@ -30,6 +30,7 @@ states, in the vault:
   reprompt-wrong a wrong master password for it
   no-icons       the vault with website icons off
   generator      the password generator's popover
+  sync-stopped   the vault not synced for three days
 
 locking and signing in:
   lock           the lock screen
@@ -48,7 +49,9 @@ locking and signing in:
   email-code     a two-step code by email, sent
   new-device     the new device code step
   api-key        the server asks for the account's API key
+  sso            an organization's sign-in going on in a browser
   signed-out     signing in to an account that is signed out
+  login-ended    one that the server signed out
   no-rbw         rbw isn't installed
   old-rbw        rbw is too old
   other-rbw      another rbw, of another version, found: the notice
@@ -68,6 +71,7 @@ settings, in their own window:
   settings-lock      General, the lock timeout's menu open
   settings-accounts  Accounts
   settings-touch-id  Accounts, with Touch ID to turn on or off
+  settings-sync      Accounts, one of them not synced for three days
   settings-ssh       SSH Agent, set up and used by ssh
   ssh-off            SSH Agent, not set up
   ssh-setting-up     setting it up
@@ -155,12 +159,14 @@ panel | panel-search | panel-copied | panel-generator | panel-passphrase) state_
 panel-locked) state_demo=panel ;;
 panel-touch-id) state_demo=touch-id,panel ;;
 panel-signed-out) state_demo=first-run,panel ;;
-first-run | self-hosted | password | sign-in-wrong | two-step | email-code | new-device | api-key)
+first-run | self-hosted | password | sign-in-wrong | two-step | email-code | new-device | api-key | sso)
 	state_demo=first-run
 	;;
 offline) state_demo=first-run,offline ;;
 wrong-server) state_demo=first-run ;;
 other-rbw) state_demo=unlocked,other-rbw ;;
+sync-stopped | settings-sync) state_demo=unlocked,sync-stopped ;;
+login-ended) state_demo=login-ended ;;
 settings-cli-on) state_demo=unlocked,cli-on ;;
 settings-other-rbw) state_demo=unlocked,other-rbw ;;
 signed-out) state_demo=first-run,signed-out ;;
@@ -227,7 +233,7 @@ act() {
 	local footer_x=60 footer_y=$((height - 7 - 19))
 	case $state in
 	vault | gallery | lock | lock-touch-id | first-run | signed-out | no-rbw | old-rbw | no-icons) ;;
-	other-rbw) ;;
+	other-rbw | sync-stopped | login-ended) ;;
 	panel | panel-locked | panel-touch-id | panel-signed-out) ;;
 	panel-search) xdotool type --delay 60 git ;;
 	panel-copied) xdotool key Return ;;
@@ -252,7 +258,7 @@ act() {
 	# Tab goes through the pages, then each page's controls.
 	settings) settings_page 0 ;;
 	settings-lock) settings_page 0 && into_page 1 && xdotool key Return ;;
-	settings-accounts | settings-touch-id) settings_page 1 ;;
+	settings-accounts | settings-touch-id | settings-sync) settings_page 1 ;;
 	settings-ssh | ssh-off | ssh-elsewhere | ssh-unsupported) settings_page 2 ;;
 	# The account chooser, then the button.
 	ssh-setting-up | ssh-fails) settings_page 2 && into_page 2 && xdotool key Return ;;
@@ -312,10 +318,12 @@ act() {
 		xdotool type --delay 40 alex@example.org && xdotool key Return sleep 0.4
 		xdotool type --delay 40 demo && xdotool key Return sleep 0.4
 		;;
-	new-device | api-key)
-		# The demo asks for a device code or an API key by the email.
+	new-device | api-key | sso)
+		# The demo asks for a device code or an API key, or goes on in a
+		# browser, by the email.
 		local tag=device
 		[[ $state == api-key ]] && tag=apikey
+		[[ $state == sso ]] && tag=sso
 		xdotool type --delay 40 "alex+$tag@example.org" && xdotool key Return sleep 0.4
 		xdotool type --delay 40 demo && xdotool key Return
 		;;

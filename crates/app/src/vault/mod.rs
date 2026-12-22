@@ -10,7 +10,7 @@ mod totp;
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui::base::input::{InputEvent, InputState};
 use gpui::{
@@ -24,7 +24,7 @@ use rbw_desktop_core::{
 };
 use rbw_desktop_ui::{Confirmation, ListPointer, SheetSlot, motion};
 
-use crate::accounts::{AccountMenu, Request};
+use crate::accounts::{AccountMenu, Accounts, Request};
 use crate::backend::{self, Load};
 use crate::copied::CopiedSlot;
 use crate::generator::Generator;
@@ -32,6 +32,7 @@ use crate::icons::{self, Icons};
 use crate::preferences::{self, Prefs};
 use crate::recent;
 use crate::secondary;
+use crate::sync_trouble::SyncTrouble;
 use crate::vault_cache::{self, VaultSnapshot};
 use context_menu::ContextMenu;
 use detail::ItemDetail;
@@ -416,7 +417,14 @@ pub struct VaultView {
     generator_task: Task<()>,
     last_sync: Option<SystemTime>,
     syncing: bool,
+    /// Whether the sync under way is a try of the app's own, which says
+    /// nothing if it fails: the sidebar then does.
+    sync_quietly: bool,
     sync_task: Task<()>,
+    /// Why the vault stopped syncing, for the sidebar, kept while that
+    /// leaves.
+    sync_trouble: Option<SyncTrouble>,
+    sync_trouble_shown: bool,
     locking: bool,
     lock_task: Task<()>,
     /// The item being moved to the trash, until the backend answers.
@@ -506,7 +514,10 @@ impl VaultView {
             generator_focus: cx.focus_handle(),
             generator_task: Task::ready(()),
             syncing: false,
+            sync_quietly: false,
             sync_task: Task::ready(()),
+            sync_trouble: None,
+            sync_trouble_shown: false,
             locking: false,
             lock_task: Task::ready(()),
             deleting: None,
@@ -548,6 +559,14 @@ impl VaultView {
             this.reload(cx);
         }
         window.focus(&this.list_focus, cx);
+        if crate::demo::wants("sync-stopped") {
+            // as after the app's first try
+            Accounts::global(cx).update(cx, |accounts, _| {
+                let retries = &mut accounts.sync_retries;
+                retries.trying(&this.account.id, Instant::now());
+            });
+        }
+        this.follow_sync(cx);
         if crate::demo::wants("new-item") {
             cx.defer_in(window, |this, window, cx| {
                 this.new_item(&NewItem, window, cx)
@@ -573,6 +592,8 @@ impl VaultView {
         cx: &mut Context<Self>,
     ) {
         if account == self.account && accounts == self.accounts {
+            // The vault still ages.
+            self.follow_sync(cx);
             return;
         }
         let synced = account.last_sync != self.last_sync;
@@ -586,7 +607,41 @@ impl VaultView {
                 detail.reload(cx);
             });
         }
+        self.follow_sync(cx);
         cx.notify();
+    }
+
+    /// Says in the sidebar that the vault stopped syncing, or stops saying
+    /// so once it synced. rbw tries once an hour, so the last failure may
+    /// be from before the network came back, as when the computer slept:
+    /// the app tries again itself, and says it only once that failed too.
+    /// It goes on trying while the trouble lasts.
+    fn follow_sync(&mut self, cx: &mut Context<Self>) {
+        let trouble = SyncTrouble::of(&self.account, SystemTime::now());
+        let now = Instant::now();
+        let id = &self.account.id;
+        let (due, tried) = Accounts::global(cx).update(cx, |accounts, _| {
+            let retries = &mut accounts.sync_retries;
+            if trouble.is_none() {
+                retries.over(id);
+                return (false, false);
+            }
+            (retries.due(id, now), retries.tried(id))
+        });
+        if due && !self.syncing {
+            self.run_sync(true, cx);
+        }
+        // What a sync under way finds decides whether to begin saying it;
+        // what is said already stays meanwhile.
+        let shown = tried && (self.sync_trouble_shown || !self.syncing);
+        if shown && self.sync_trouble != trouble {
+            self.sync_trouble = trouble;
+            cx.notify();
+        }
+        if shown != self.sync_trouble_shown {
+            self.sync_trouble_shown = shown;
+            cx.notify();
+        }
     }
 
     /// The search, in lower case.
@@ -1017,20 +1072,34 @@ impl VaultView {
     /// for nothing.
     fn sync(&mut self, _: &Sync, _: &mut Window, cx: &mut Context<Self>) {
         if self.syncing {
+            // The person waits for the one under way now.
+            self.sync_quietly = false;
+            cx.notify();
             return;
         }
+        self.run_sync(false, cx);
+    }
+
+    fn run_sync(&mut self, quietly: bool, cx: &mut Context<Self>) {
         self.syncing = true;
+        self.sync_quietly = quietly;
         cx.notify();
         let account = self.account_id();
+        Accounts::global(cx).update(cx, |accounts, _| {
+            accounts.sync_retries.trying(&account, Instant::now());
+        });
         self.sync_task = backend::request_network(
             cx,
             move |backend| backend.sync(&account),
             |this, result, cx| {
                 this.syncing = false;
                 match result {
-                    Ok(()) => crate::accounts::refresh(cx),
+                    Ok(()) => {}
+                    Err(error) if this.sync_quietly => log::warn!("syncing again: {error}"),
                     Err(error) => this.show_error(&error, cx),
                 }
+                // For when it synced, or why not.
+                crate::accounts::refresh(cx);
                 cx.notify();
             },
         );

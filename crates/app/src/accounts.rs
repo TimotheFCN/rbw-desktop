@@ -18,6 +18,7 @@ use rbw_desktop_ui::{
 use crate::alerts;
 use crate::backend::{self, Load};
 use crate::clipboard;
+use crate::sync_trouble::SyncRetries;
 
 /// How often the accounts are asked whether they locked, unlocked or synced
 /// while a window shows them.
@@ -45,6 +46,8 @@ pub struct Accounts {
     pending_refresh: bool,
     /// When the last answer came.
     completed_at: Instant,
+    /// When the app last tried to sync the accounts that stopped syncing.
+    pub sync_retries: SyncRetries,
     _poll: Task<()>,
 }
 
@@ -90,6 +93,7 @@ pub fn init(cx: &mut App) {
             in_flight: false,
             pending_refresh: false,
             completed_at: Instant::now(),
+            sync_retries: SyncRetries::default(),
             _poll: poll,
         };
         this.refresh(cx);
@@ -443,6 +447,7 @@ mod tests {
             state,
             touch_id_ready: false,
             last_sync: None,
+            sync_error: None,
         }
     }
 

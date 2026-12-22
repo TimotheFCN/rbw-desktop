@@ -72,6 +72,9 @@ pub enum Error {
     Server(String),
     #[error("rbw took too long to answer")]
     Timeout,
+    /// The person ended it, with [`SignInWatch::cancel`](crate::SignInWatch::cancel).
+    #[error("canceled")]
+    Canceled,
     #[error("rbw is not installed")]
     RbwNotFound,
     #[error("rbw {found} is too old; the app needs rbw-ng {required} or later")]

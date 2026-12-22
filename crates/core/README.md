@@ -34,9 +34,18 @@ which rbw can't show. Ask for the key (the web vault shows it under Settings,
 Security, Keys), pass it to `register_device` and call `sign_in` again. On
 current servers, which email a new device code instead, registering first
 also spares that code. rbw uses the key for that one request and keeps
-nothing of it. The first
-account takes the default profile, the next ones a profile named after the
-email.
+nothing of it.
+
+An account with an `sso_id` in its rbw configuration signs in on its
+organization's page, in the browser that `rbw-agent` opens. `sign_in` takes a
+`SignInWatch`, which is told the page (`SsoPage`, an http or https address
+and nothing else) when it is time to show it, and whose `cancel` ends the
+sign-in from another thread: it fails with `Canceled`. That ends the one
+`rbw login` the call started, never the agent, which then stops waiting for
+the browser and frees its port.
+
+The first account takes the default profile, the next ones a profile named
+after the email.
 
 `items` lists summaries without secrets. Secrets come only from `item` and
 `verification_code`, in `Secret` values that wipe their memory when dropped.
@@ -71,7 +80,10 @@ of the item it was read at (`ItemData::revision`), and `edit_item` fails with
 device, instead of overwriting that change.
 
 `account` is cheap (a few milliseconds): poll it every second or two to notice
-locking, unlocking, and syncs through `last_sync`. `Account::touch_id_ready`
+locking, unlocking, and syncs through `last_sync`. `Account::sync_error` is
+why the last sync failed, until one succeeds, and `None` from an rbw too old
+to say. Whether the account is signed in comes from `state`, never from that
+error. `Account::touch_id_ready`
 says when `unlock_with_touch_id` can work: once Touch ID unlock is on and the
 account was unlocked with its password since its agent started.
 
@@ -132,7 +144,8 @@ service would run the bundled `rbw-agent` from a path that goes away.
 The fake backend has knobs for the interface's states: `set_latency` and
 `set_latency_of` one `Operation`, `fail_next` and `fail` one `Operation`
 until `succeed`, `set_offline`, `set_touch_id`, `sign_out_now` and
-`unlock_now` an account, `set_ssh_supported` and `set_ssh_uses` for the
+`unlock_now` an account, `stop_syncing` one, `set_sso_wait` for the browser
+of an email with `+sso@`, `set_ssh_supported` and `set_ssh_uses` for the
 SSH agent's states, `set_other_rbw` and `set_command_line_on_path`. A
 self-hosted address with
 `.invalid` in it leads to no Bitwarden server.
@@ -184,7 +197,8 @@ and otherwise the one bundled with the app. The packages bundle `rbw` and
 `/usr/bin/rbw-desktop`) and in the bundle's `Contents/Helpers` on macOS. Only
 a build without them, such as one run from source, uses the `rbw` on
 `PATH`. `rbw` starts the `rbw-agent` beside it. Local calls time out after
-30 seconds, calls that reach the server after 120.
+30 seconds, calls that reach the server after 120, and a sign-in that goes
+on in a browser after 12 minutes, past the 10 that rbw waits.
 
 The app runs its own `rbw` whatever else is installed because of the agent:
 each profile has one `rbw-agent`, and `rbw` restarts an agent of another

@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime};
 use rbw_desktop_core::{
     Backend, Card, CharacterClasses, Characters, CustomField, Error, FieldValue, FolderId,
     GeneratorOptions, Identity, ItemContent, ItemData, ItemKind, LockState, Login, LoginCode,
-    OtherRbw, Preferences, RbwBackend, Secret, Server, SortOrder, SshKey, TwoStepMethod, UriMatch,
-    Website, WindowPlace,
+    OtherRbw, Preferences, RbwBackend, Secret, Server, SignInWatch, SortOrder, SshKey,
+    TwoStepMethod, UriMatch, Website, WindowPlace,
 };
 
 // an unencrypted ed25519 key, made for this test
@@ -70,6 +70,7 @@ fn against_vaultwarden() {
     assert!(backend.accounts().unwrap().is_empty());
 
     // signing in
+    let watch = SignInWatch::default();
     let id = backend.add_account(&server, &email).unwrap();
     assert!(
         id.is_default(),
@@ -79,10 +80,10 @@ fn against_vaultwarden() {
     assert_eq!(account.state, LockState::SignedOut);
     assert_eq!(account.server, server);
     assert_eq!(
-        backend.sign_in(&id, &"wrong".into(), None),
+        backend.sign_in(&id, &"wrong".into(), None, &watch),
         Err(Error::WrongPassword)
     );
-    backend.sign_in(&id, &password, None).unwrap();
+    backend.sign_in(&id, &password, None, &watch).unwrap();
     let account = backend.account(&id).unwrap();
     assert_eq!(account.state, LockState::Unlocked);
     assert!(account.last_sync.is_some());
@@ -375,7 +376,9 @@ fn against_vaultwarden() {
     let synced = backend.account(&id).unwrap().last_sync;
     std::thread::sleep(Duration::from_secs(1));
     backend.sync(&id).unwrap();
-    assert!(backend.account(&id).unwrap().last_sync > synced);
+    let account = backend.account(&id).unwrap();
+    assert!(account.last_sync > synced);
+    assert_eq!(account.sync_error, None);
     backend.lock(&id).unwrap();
     assert_eq!(backend.account(&id).unwrap().state, LockState::Locked);
     assert_eq!(backend.items(&id), Err(Error::Locked));
@@ -396,7 +399,8 @@ fn against_vaultwarden() {
     let two_step_email = env("RBW_DESKTOP_TEST_TWO_STEP_EMAIL");
     let other = backend.add_account(&server, &two_step_email).unwrap();
     assert!(!other.is_default());
-    let Err(Error::TwoStepRequired { methods }) = backend.sign_in(&other, &password, None) else {
+    let Err(Error::TwoStepRequired { methods }) = backend.sign_in(&other, &password, None, &watch)
+    else {
         panic!("no two-step login");
     };
     assert_eq!(methods, [TwoStepMethod::Authenticator]);
@@ -405,7 +409,7 @@ fn against_vaultwarden() {
         code: "000000".into(),
     };
     assert_eq!(
-        backend.sign_in(&other, &password, Some(&wrong)),
+        backend.sign_in(&other, &password, Some(&wrong), &watch),
         Err(Error::WrongCode)
     );
     // the first account's vault computes the codes: a login with the
@@ -428,7 +432,9 @@ fn against_vaultwarden() {
         method: TwoStepMethod::Authenticator,
         code: code.code.expose().to_string(),
     };
-    backend.sign_in(&other, &password, Some(&right)).unwrap();
+    backend
+        .sign_in(&other, &password, Some(&right), &watch)
+        .unwrap();
     let signed_in = backend.account(&other).unwrap();
     assert_eq!(signed_in.state, LockState::Unlocked);
     assert!(backend.items(&other).unwrap().is_empty());
@@ -448,7 +454,9 @@ fn against_vaultwarden() {
             &env("RBW_DESKTOP_TEST_CLIENT_SECRET").into(),
         )
         .unwrap();
-    backend.sign_in(&registering, &password, None).unwrap();
+    backend
+        .sign_in(&registering, &password, None, &watch)
+        .unwrap();
     assert_eq!(
         backend.account(&registering).unwrap().state,
         LockState::Unlocked

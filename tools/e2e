@@ -14,8 +14,10 @@
 # first with items shared through an organization, among them some that ask
 # for the master password again), and runs the app with a private HOME, so
 # that no profile, ssh or systemd setup of yours is touched: a stand-in
-# `systemctl` records what rbw asks of systemd, and a stand-in system tray
-# shows the app's menu bar item. Screenshots of each step go to
+# `systemctl` records what rbw asks of systemd, a stand-in `xdg-open` the
+# pages it opens, and a stand-in system tray shows the app's menu bar item.
+# An SSO login goes as far as its page: finishing one takes an identity
+# provider. Screenshots of each step go to
 # target/shots/e2e. Everything it started goes away at the end.
 set -euo pipefail
 
@@ -121,7 +123,12 @@ echo "$*" >>"$HOME/systemctl.log"
 case " $* " in *" start "*) echo "start refused in this test" >&2; exit 1 ;; esac
 exit 0
 EOF
-chmod +x "$home/bin/systemctl"
+# rbw-agent opens the SSO page, which no browser of this machine should.
+cat >"$home/bin/xdg-open" <<'EOF'
+#!/bin/sh
+echo "$1" >>"$HOME/xdg-open.log"
+EOF
+chmod +x "$home/bin/systemctl" "$home/bin/xdg-open"
 export HOME=$home XDG_RUNTIME_DIR=$home/run XDG_CONFIG_HOME=$home/.config \
 	XDG_CACHE_HOME=$home/.cache XDG_DATA_HOME=$home/.local/share \
 	PATH=$home/bin:$PATH
@@ -353,6 +360,51 @@ account_menu
 keys Down Return
 step switched
 
+# An account with single sign-on, which the command line sets up. The app
+# shows the page's address, and canceling, or closing the window, ends its
+# `rbw login`, which frees the port, and nothing else.
+cli zz-sso config set email "$first"
+cli zz-sso config set base_url "$server"
+cli zz-sso config set sso_id e2e-organization
+sleep 3
+account_menu
+keys Down Down Down Return
+sleep 1
+step sso-password
+type_text "$password"
+keys Return
+sso_login() { pgrep -P "$app_pid" -f 'rbw login --password-stdin' >/dev/null; }
+until_true "[[ -s $home/xdg-open.log ]]" || true
+sso_page=$(tail -1 "$home/xdg-open.log" 2>/dev/null || true)
+sso_port=$(grep -oP 'localhost%3A\K80[0-9]{2}' <<<"$sso_page" || true)
+sso_listens() { [[ -n $sso_port && -n $(ss -Hltn "sport = :$sso_port") ]]; }
+step sso-page "[[ \$sso_page == '$server/#/sso?'* ]] && sso_listens && sso_login"
+x11_geometry
+x11_click $(((win_w / scale - 2 * frame) / 2 - 40)) $(((win_h / scale - 2 * frame) * 52 / 100))
+step sso-address-copied "[[ -n \$sso_page && \$(clipboard) == \"\$sso_page\" ]]"
+keys Escape
+until_true "! sso_login && ! sso_listens" || true
+step sso-canceled "! sso_login && ! sso_listens"
+check sso-agent-still-runs "kill -0 \$(<'$home/run/rbw-zz-sso/pidfile')"
+check sso-signed-out "query 'j[\"status\"]' zz-sso status --json | grep -qx unauthenticated"
+# Again, with the password still there, and closing the window, which leaves
+# the app running in the tray.
+keys Return
+until_true "[[ \$(wc -l <'$home/xdg-open.log') == 2 ]]" || true
+sso_page=$(tail -1 "$home/xdg-open.log")
+sso_port=$(grep -oP 'localhost%3A\K80[0-9]{2}' <<<"$sso_page" || true)
+step sso-page-again "[[ \$(wc -l <'$home/xdg-open.log') == 2 ]] && sso_listens && sso_login"
+keys ctrl+w
+until_true "! sso_login && ! sso_listens" || true
+check sso-ends-with-the-window "[[ -z \$(xdotool search --name '^Vault\$') ]] && ! sso_login && ! sso_listens"
+check sso-app-still-runs "kill -0 $app_pid"
+cli zz-sso purge --all >/dev/null
+x11_tray_item
+x11_tray_menu "Open Vault"
+x11_window '^Vault$' 10
+sleep 3
+step sso-account-removed "[[ \$(query 'len(j)' '' profiles --json) == 2 ]]"
+
 # The menu bar panel, from the stand-in tray: a password from its
 # generator, a login found by its search, the same login among the items
 # used last, and locking.
@@ -455,6 +507,54 @@ step sign-out-asks
 keys Tab Return
 until_true "[[ \$(query 'len(j)' '' profiles --json) == 1 ]]" || true
 step signed-out "[[ \$(query 'len(j)' '' profiles --json) == 1 ]]"
+
+# The server goes away, and the second account's vault is made to look three
+# days old. Half a minute later the app tries another sync by itself, then
+# says so; its Sync Now tries again, and once the server is back, the note
+# goes.
+docker stop -t 1 "$container" >/dev/null
+cli "$profile" sync >/dev/null 2>&1 || true
+failed_at() { query '(j["syncError"] or {}).get("at")' "$profile" status --json; }
+# Whether the bottom of the sidebar, over the account, has something in it:
+# this account has no items, so nothing else reaches there.
+note_shows() {
+	local shot
+	shot=$(printf '%s/%02d-%s.png' "$shots" "$steps" "$1")
+	x11_geometry
+	# the screenshot has 40 points of wallpaper around the window
+	[[ $("$(command -v magick || echo convert)" "$shot" -crop "$((130 * scale))x$((60 * scale))+$(((40 + frame + 25) * scale))+$((40 * scale + win_h - (frame + 130) * scale))" \
+		+repage -colorspace Gray -format '%[fx:standard_deviation>0.03]' info:) == 1 ]]
+}
+step sync-failed-once "! note_shows sync-failed-once && query 'j[\"syncError\"][\"code\"]' '$profile' status --json | grep -qx network"
+before=$(failed_at)
+python3 -I - "$XDG_CACHE_HOME/rbw-$profile" <<'PY'
+import datetime, json, os, pathlib, sys
+(db,) = pathlib.Path(sys.argv[1]).glob("*.json")
+vault = json.loads(db.read_text())
+synced = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=3, hours=1)
+vault["last_sync"] = synced.strftime("%Y-%m-%dT%H:%M:%SZ")
+new = db.with_suffix(".new")
+new.write_text(json.dumps(vault))
+os.replace(new, db)
+PY
+sleep 20
+step sync-not-tried-yet "[[ \$(failed_at) == '$before' ]] && ! note_shows sync-not-tried-yet"
+until_true "[[ \$(failed_at) != '$before' ]]" || until_true "[[ \$(failed_at) != '$before' ]]" || true
+check sync-tried-again "[[ \$(failed_at) != '$before' ]]"
+sleep 3
+step sync-stopped "note_shows sync-stopped"
+before=$(failed_at)
+x11_geometry
+x11_click 60 $((win_h / scale - 2 * frame - 71))
+until_true "[[ \$(failed_at) != '$before' ]]" || true
+step sync-now "[[ \$(failed_at) != '$before' ]] && note_shows sync-now"
+docker start "$container" >/dev/null
+until_true "curl -sf '$server/alive' >/dev/null" || true
+x11_geometry
+x11_click 60 $((win_h / scale - 2 * frame - 71))
+until_true "[[ \$(failed_at) == None ]]" || true
+sleep 3
+step sync-mended "[[ \$(failed_at) == None ]] && ! note_shows sync-mended"
 
 x11_tray_menu Quit
 until_true "! kill -0 $app_pid 2>/dev/null" || true

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
 
-use crate::{AccountId, Error, REQUIRED_RBW, Result, TwoStepMethod};
+use crate::{AccountId, Error, REQUIRED_RBW, Result, SignInWatch, SsoPage, TwoStepMethod};
 
 /// Overrides where to find `rbw`: the path of the binary.
 pub const RBW_ENV: &str = "RBW_DESKTOP_RBW";
@@ -49,6 +49,11 @@ impl Wait {
         }
     }
 }
+
+/// How long a sign-in may take from when it goes on in a browser: the ten
+/// minutes rbw gives the person, after which it fails by itself, then what
+/// a call to the server may take.
+const SSO_LIMIT: Duration = Duration::from_secs(12 * 60);
 
 /// Where the packages put the `rbw` and `rbw-agent` that come with the app,
 /// from the folder above the one of its executable: the bundle's
@@ -166,6 +171,21 @@ impl Rbw {
         self.run_within(profile, args, stdin, env, wait.limit())
     }
 
+    /// Runs an `rbw` that signs in, which `watch` follows and can end. While
+    /// the person signs in in a browser, it has the time rbw gives them.
+    pub fn sign_in<S: AsRef<OsStr>>(
+        &self,
+        profile: &AccountId,
+        args: &[S],
+        password: &[u8],
+        env: &[(&str, &str)],
+        watch: &SignInWatch,
+    ) -> Result<(), Failure> {
+        let limit = Wait::Network.limit();
+        self.run_watched(Some(profile), args, Some(password), env, limit, Some(watch))?;
+        Ok(())
+    }
+
     /// The command for one call. Every variable that changes how `rbw`
     /// runs is the app's to choose, so none comes from the environment the
     /// app started in: a `RBW_UNLOCK=device` there would make calls wait for
@@ -201,6 +221,20 @@ impl Rbw {
         env: &[(&str, &str)],
         limit: Duration,
     ) -> Result<Zeroizing<Vec<u8>>, Failure> {
+        self.run_watched(profile, args, stdin, env, limit, None)
+    }
+
+    fn run_watched<S: AsRef<OsStr>>(
+        &self,
+        profile: Option<&AccountId>,
+        args: &[S],
+        stdin: Option<&[u8]>,
+        env: &[(&str, &str)],
+        limit: Duration,
+        sign_in: Option<&SignInWatch>,
+    ) -> Result<Zeroizing<Vec<u8>>, Failure> {
+        let watch = sign_in.cloned().unwrap_or_default();
+        let signs_in = sign_in.is_some();
         let mut command = self.command(profile, args, env);
         command
             .stdin(if stdin.is_some() {
@@ -211,19 +245,30 @@ impl Rbw {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         // from the start: a stalled rbw may not even read its input
-        let deadline = Instant::now() + limit;
-        let mut child = command.spawn().map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => Error::RbwNotFound,
-            _ => Error::Other(format!("can't run {}: {error}", self.path.display())),
-        })?;
-        let (input_pipe, output_pipe, error_pipe) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        let mut deadline = Instant::now() + limit;
+        let started = watch
+            .spawn(&mut command, |child| {
+                (child.stdin.take(), child.stdout.take(), child.stderr.take())
+            })
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => Error::RbwNotFound,
+                _ => Error::Other(format!("can't run {}: {error}", self.path.display())),
+            })?;
+        let Some((input_pipe, output_pipe, error_pipe)) = started else {
+            return Err(Error::Canceled.into());
+        };
 
         // Threads of their own, not scoped: a program rbw started may keep
         // its pipes open after it ends or is killed, and nothing may wait
         // for them past the deadline. They end once the pipes close.
-        let stdout = read_in_thread(output_pipe);
-        let stderr = read_in_thread(error_pipe);
+        let stdout = read_in_thread(output_pipe, |_| {});
+        let (send_page, pages) = mpsc::channel();
+        let mut find_page = sso_page_finder();
+        let stderr = read_in_thread(error_pipe, move |output| {
+            if signs_in && let Some(page) = find_page(output) {
+                let _ = send_page.send(page);
+            }
+        });
         if let (Some(input), Some(mut pipe)) = (stdin, input_pipe) {
             let input = Zeroizing::new(input.to_vec());
             // a failed write shows as rbw's own error about its input
@@ -232,11 +277,14 @@ impl Rbw {
 
         let mut pause = Duration::from_millis(1);
         let status = loop {
-            match child.try_wait() {
+            if let Ok(page) = pages.try_recv() {
+                deadline = deadline.max(Instant::now() + SSO_LIMIT);
+                watch.show(page);
+            }
+            match watch.try_wait() {
                 Ok(Some(status)) => break status,
                 Ok(None) if Instant::now() >= deadline => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    watch.stop();
                     return Err(Error::Timeout.into());
                 }
                 Ok(None) => {
@@ -244,12 +292,15 @@ impl Rbw {
                     pause = (pause * 2).min(Duration::from_millis(20));
                 }
                 Err(error) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    watch.stop();
                     return Err(Error::Other(format!("can't wait for rbw: {error}")).into());
                 }
             }
         };
+        // one that finished anyway did sign in
+        if !status.success() && watch.is_canceled() {
+            return Err(Error::Canceled.into());
+        }
         let stdout = collect(&stdout, deadline)?;
         let stderr = collect(&stderr, deadline)?;
         if status.success() {
@@ -273,11 +324,42 @@ impl Rbw {
     }
 }
 
-/// Reads a pipe to its end in a thread, for [`collect`].
-fn read_in_thread(pipe: Option<impl Read + Send + 'static>) -> Receiver<Zeroizing<Vec<u8>>> {
+/// Reads a pipe to its end in a thread, for [`collect`]. `seen` gets what
+/// was read so far each time there is more.
+fn read_in_thread(
+    pipe: Option<impl Read + Send + 'static>,
+    seen: impl FnMut(&[u8]) + Send + 'static,
+) -> Receiver<Zeroizing<Vec<u8>>> {
     let (send, receive) = mpsc::sync_channel(1);
-    std::thread::spawn(move || send.send(read_all(pipe)));
+    std::thread::spawn(move || send.send(read_all(pipe, seen)));
     receive
+}
+
+/// Finds the SSO page in what `rbw login` prints on stderr while it waits
+/// for the person: the first line that is a web address and nothing else.
+/// Its sentences around it have another, the one the browser comes back to.
+/// Call it with all of the output each time there is more. It looks at the
+/// start of the output only, where rbw has it.
+fn sso_page_finder() -> impl FnMut(&[u8]) -> Option<SsoPage> {
+    const START: usize = 64 * 1024;
+    let (mut looked, mut done) = (0, false);
+    move |output| {
+        let output = &output[..output.len().min(START)];
+        while !done {
+            let length = output[looked..].iter().position(|byte| *byte == b'\n')?;
+            let line = &output[looked..looked + length];
+            looked += length + 1;
+            if let Some(page) = sso_page(line) {
+                done = true;
+                return Some(page);
+            }
+        }
+        None
+    }
+}
+
+fn sso_page(line: &[u8]) -> Option<SsoPage> {
+    SsoPage::new(std::str::from_utf8(line).ok()?.trim())
 }
 
 /// What a pipe's thread read, once the pipe closed; a timeout if it is
@@ -297,7 +379,7 @@ fn collect(
 /// Room for an item with its secrets, so that the buffer rarely grows.
 const OUTPUT_CAPACITY: usize = 64 * 1024;
 
-fn read_all(pipe: Option<impl Read>) -> Zeroizing<Vec<u8>> {
+fn read_all(pipe: Option<impl Read>, mut seen: impl FnMut(&[u8])) -> Zeroizing<Vec<u8>> {
     let mut output = Zeroizing::new(Vec::with_capacity(OUTPUT_CAPACITY));
     let Some(mut pipe) = pipe else {
         return output;
@@ -320,6 +402,7 @@ fn read_all(pipe: Option<impl Read>) -> Zeroizing<Vec<u8>> {
             output = grown;
         }
         output.extend_from_slice(&chunk[..read]);
+        seen(&output);
     }
     output
 }
@@ -417,13 +500,25 @@ impl From<Failure> for Error {
     }
 }
 
+/// An error as rbw's JSON has it: a failed call's, or a status's failed sync.
 #[derive(serde::Deserialize)]
-struct JsonError {
+pub struct JsonError {
     code: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "bounded")]
     message: String,
     #[serde(default)]
     methods: Vec<u8>,
+}
+
+/// A message for the log, which may quote the server: its start, on one line.
+fn bounded<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    const MAX: usize = 1000;
+    let message = <String as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(message
+        .chars()
+        .take(MAX)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect())
 }
 
 /// How a call failed, from the JSON line `RBW_ERROR_FORMAT=json` prints.
@@ -433,7 +528,13 @@ fn failure(stderr: &str) -> Failure {
         .rev()
         .find_map(|line| serde_json::from_str::<JsonError>(line).ok())
     else {
-        return Error::Other(stderr.trim().to_string()).into();
+        // for the log, which an SSO page's address stays out of: it names
+        // the sign-in
+        let lines: Vec<_> = stderr
+            .lines()
+            .filter(|line| sso_page(line.as_bytes()).is_none())
+            .collect();
+        return Error::Other(lines.join("\n").trim().to_string()).into();
     };
     let code = error.code.clone();
     Failure {
@@ -442,7 +543,7 @@ fn failure(stderr: &str) -> Failure {
     }
 }
 
-fn error_from(error: JsonError) -> Error {
+pub fn error_from(error: JsonError) -> Error {
     match error.code.as_str() {
         "not_logged_in" => Error::NotSignedIn,
         "locked" | "session_invalid" => Error::Locked,
@@ -629,9 +730,9 @@ mod tests {
     #[test]
     fn reads_more_than_its_first_buffer() {
         let input: Vec<u8> = (0..OUTPUT_CAPACITY * 3 + 17).map(|i| i as u8).collect();
-        let output = read_all(Some(std::io::Cursor::new(input.clone())));
+        let output = read_all(Some(std::io::Cursor::new(input.clone())), |_| {});
         assert_eq!(*output, input);
-        assert!(read_all(None::<std::io::Empty>).is_empty());
+        assert!(read_all(None::<std::io::Empty>, |_| {}).is_empty());
     }
 
     #[test]
@@ -751,5 +852,158 @@ mod tests {
             .unwrap_err();
         assert_eq!(failure.error, Error::Timeout);
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    /// What `rbw login --password-stdin` prints for an SSO account, before
+    /// its result.
+    const SSO_NOTICE: &str = "\
+Log in with SSO in the browser that opens. If none opens, or it opens on another computer, open this address:
+  https://vault.example.com/#/sso?clientId=cli&redirectUri=http%3A%2F%2Flocalhost%3A8065&state=s3cret&identifier=acme
+The browser has to reach http://localhost:8065 on this computer to finish (over SSH, forward the port with ssh -L 8065:localhost:8065).
+Waiting up to 10 minutes (Ctrl-C to cancel)…
+";
+
+    #[test]
+    fn finds_the_sso_page_as_the_output_comes() {
+        let page = "https://vault.example.com/#/sso?clientId=cli\
+                    &redirectUri=http%3A%2F%2Flocalhost%3A8065&state=s3cret&identifier=acme";
+        // whole, or a byte at a time: once, when its line is complete
+        for step in [SSO_NOTICE.len(), 1] {
+            let mut find = sso_page_finder();
+            let found: Vec<_> = (1..=SSO_NOTICE.len() / step)
+                .filter_map(|n| find(&SSO_NOTICE.as_bytes()[..n * step]))
+                .collect();
+            assert_eq!(found, [SsoPage::new(page).unwrap()], "{step}");
+        }
+        for without in [
+            "",
+            "https://vault.example.com/no-line-break",
+            "The browser has to reach http://localhost:8065 on this computer\n",
+            "  file:///etc/passwd\n  javascript://alert(1)\n",
+            "{\"code\":\"locked\",\"message\":\"https://vault.example.com\"}\n",
+        ] {
+            assert_eq!(sso_page_finder()(without.as_bytes()), None, "{without}");
+        }
+        let late = format!("{}\n  https://vault.example.com\n", "x".repeat(64 * 1024));
+        assert_eq!(sso_page_finder()(late.as_bytes()), None);
+    }
+
+    #[test]
+    fn an_sso_page_stays_out_of_errors() {
+        assert_eq!(
+            error_from(&format!(
+                "{SSO_NOTICE}{}",
+                r#"{"code":"other","message":"rbw login: the SSO login didn't finish"}"#
+            )),
+            Error::Other("rbw login: the SSO login didn't finish".into())
+        );
+        // without a result, as when something else ended rbw
+        let Error::Other(message) = error_from(SSO_NOTICE) else {
+            panic!("an error of its own");
+        };
+        assert!(
+            message.starts_with("Log in with SSO") && !message.contains("s3cret"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_message_is_bounded_and_on_one_line() {
+        let long = "x\\n".repeat(4000);
+        let Error::Other(message) =
+            error_from(&format!(r#"{{"code":"other","message":"{long}"}}"#))
+        else {
+            panic!("an error of its own");
+        };
+        assert_eq!(message.chars().count(), 1000);
+        assert!(!message.contains('\n'));
+    }
+
+    /// Runs `script` as an `rbw` that signs in; the pages it showed are sent.
+    fn signs_in(
+        script: &'static str,
+    ) -> (
+        SignInWatch,
+        Receiver<SsoPage>,
+        std::thread::JoinHandle<Result<(), Failure>>,
+    ) {
+        let (send, pages) = mpsc::channel();
+        let watch = SignInWatch::new(move |page| {
+            let _ = send.send(page);
+        });
+        let watched = watch.clone();
+        let signing_in = std::thread::spawn(move || {
+            let account = AccountId::default();
+            Rbw::at(PathBuf::from("/bin/sh")).sign_in(
+                &account,
+                &["-c", script],
+                b"password",
+                &[],
+                &watched,
+            )
+        });
+        (watch, pages, signing_in)
+    }
+
+    /// Whether the process runs, a zombie nobody waited for included.
+    fn runs(pid: &str) -> bool {
+        Command::new("/bin/kill")
+            .args(["-0", pid])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    #[test]
+    fn canceling_ends_the_sign_in_and_nothing_else() {
+        // the shell stands in for rbw, and its child for the agent that rbw
+        // starts, which keeps the pipes open: their numbers come as the page
+        let (watch, pages, signing_in) =
+            signs_in("sleep 30 & echo \"https://sso.example/$$/$!\" >&2; wait");
+        let page = pages.recv_timeout(Duration::from_secs(10)).unwrap();
+        let mut pids = page.address().rsplit('/');
+        let (agent, rbw) = (pids.next().unwrap(), pids.next().unwrap());
+        assert!(runs(rbw) && runs(agent));
+
+        let start = Instant::now();
+        watch.cancel();
+        let failure = signing_in.join().unwrap().unwrap_err();
+        assert_eq!(failure.error, Error::Canceled);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(!runs(rbw), "rbw was ended and waited for");
+        assert!(runs(agent), "what rbw started was left alone");
+        // again, once it is over, does nothing
+        watch.cancel();
+        assert!(runs(agent));
+        Command::new("/bin/kill").arg(agent).status().unwrap();
+    }
+
+    #[test]
+    fn a_sign_in_that_finished_isnt_canceled() {
+        let (watch, pages, signing_in) = signs_in("echo https://sso.example >&2; cat >/dev/null");
+        assert!(signing_in.join().unwrap().is_ok());
+        assert_eq!(
+            pages.recv().unwrap(),
+            SsoPage::new("https://sso.example").unwrap()
+        );
+        watch.cancel();
+    }
+
+    #[test]
+    fn the_person_has_longer_than_a_call_to_the_server() {
+        let run = |script: &str| {
+            let watch = SignInWatch::default();
+            Rbw::at(PathBuf::from("/bin/sh")).run_watched(
+                None,
+                &["-c", script],
+                None,
+                &[],
+                Duration::from_millis(300),
+                Some(&watch),
+            )
+        };
+        assert_eq!(run("sleep 1").unwrap_err().error, Error::Timeout);
+        run("echo https://sso.example >&2; sleep 1").unwrap();
     }
 }
