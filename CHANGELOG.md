@@ -27,6 +27,11 @@
 * In dark mode, icons in menus, such as the plus and the checkmark of the
   account menu, are no longer black, nor is the account menu's text dimmed
   on the sign-in and lock screens.
+* A vault locked elsewhere, such as by `rbw lock` or by its timeout, locks
+  in the window after about two seconds at most rather than four, and at
+  once when the window comes to the front or someone starts typing in the
+  search. What was typed until then, such as the master password, stood
+  there in clear text.
 * Signing out no longer leaves on this computer a website's icon that was
   still being fetched or, when the app quits right after, the icons and the
   ids of the items used last.

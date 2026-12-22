@@ -423,12 +423,13 @@ socket in the session folder; the copy listening there brings its main
 window forward and the new one exits. The demo doesn't take part.
 
 **Accounts** are one shared entity (`accounts::Accounts`), which asks the
-backend every two seconds while a window shows, every 30 seconds while
-none does, and emits `Refreshed` after each answer. Every window follows
-it, so a lock or sign-out anywhere shows everywhere at once; after
-changing an account, call `accounts::refresh(cx)` rather than waiting for
-the poll, and call it when a window opens. A screen given the same
-account again redraws nothing.
+backend two seconds after each answer while a window shows, 30 while none
+does, and at once when the main window comes to the front or typing starts
+in its search. It emits `Refreshed` after each answer. Every window follows
+it, so a lock or sign-out anywhere shows everywhere at once; after changing
+an account, call `accounts::refresh(cx)` rather than waiting for the poll,
+and call it when a window opens. A screen given the same account again
+redraws nothing.
 
 **The main window** (`MainWindow`) shows the screen the current account's
 state calls for; on a change the old screen fades out, then the new one

@@ -279,6 +279,14 @@ impl MainWindow {
         .detach();
         cx.observe_window_bounds(window, |this, window, cx| this.save_place_later(window, cx))
             .detach();
+        // The vault may have locked while another app was in front, as by
+        // rbw in a terminal.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() && this.accounts.is_some() {
+                accounts::refresh_if_idle(cx);
+            }
+        })
+        .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut this = Self {

@@ -455,7 +455,10 @@ impl VaultView {
             &search,
             window,
             |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => this.refilter(cx),
+                InputEvent::Change => {
+                    Accounts::global(cx).update(cx, |accounts, cx| accounts.typed(cx));
+                    this.refilter(cx);
+                }
                 InputEvent::PressEnter { .. } => {
                     window.focus(&this.list_focus, cx);
                     this.select_index(0, cx);
