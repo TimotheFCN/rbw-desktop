@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Changed
+
+* Bundles rbw-ng 1.22.1. With the command line tool turned on, a name that
+  matches both an entry of yours and one shared through an organization now
+  fails as ambiguous, where `rbw` could pick the shared one.
+
+### Fixed
+
+* One item in the encryption format of very old accounts no longer keeps
+  the whole vault from loading. That item is left out of the list.
+* The SSH agent signs with ECDSA keys, and no longer offers security keys
+  (`sk-` types) kept in the vault, which it can't sign with.
+* An SSO login that the browser never finishes gives up after 10 minutes.
+
 ## [0.3.0] - 2026-12-19
 
 ### Changed
