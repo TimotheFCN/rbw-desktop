@@ -44,6 +44,10 @@
   (`sk-` types) kept in the vault, which it can't sign with.
 * An SSO login that the browser never finishes gives up after 10 minutes.
   The app no longer gives up on it after two.
+* When the emailed code that verifies a new computer has expired, a link
+  on that step emails a new one. Bitwarden's codes work for five minutes, and
+  the app only said that the code wasn't right. The link for a two-step
+  code by email also comes back after a refused code.
 
 ## [0.3.0] - 2026-12-19
 

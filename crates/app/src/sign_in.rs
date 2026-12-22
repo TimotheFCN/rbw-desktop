@@ -542,6 +542,8 @@ impl SignIn {
             }
             Error::RegistrationRequired => self.go(Step::ApiKey, false, window, cx),
             Error::NewDeviceCodeRequired => {
+                // Asked for on this step, it is a new code.
+                self.email_sent = matches!(self.step, Step::NewDevice);
                 self.code
                     .update(cx, |code, cx| code.set_value("", window, cx));
                 self.go(Step::NewDevice, false, window, cx);
@@ -560,7 +562,11 @@ impl SignIn {
                 }
             }
             error => {
+                let emailed = self.code_is_emailed();
                 self.problem = Some(match error {
+                    // The server doesn't say which: its codes work for a
+                    // few minutes.
+                    Error::WrongCode if emailed => "That code is wrong or has expired.",
                     Error::AccountExists(_) => "This account is already on this computer.",
                     // No method this version knows.
                     Error::TwoStepUnsupported | Error::TwoStepRequired { .. } => {
@@ -573,6 +579,8 @@ impl SignIn {
                     Error::WrongPassword | Error::WrongCode | Error::WrongApiKey
                 ) {
                     self.wrong += 1;
+                    // An expired code needs another one.
+                    self.email_sent = false;
                     let input = match error {
                         Error::WrongCode => &self.code,
                         Error::WrongApiKey => &self.api_key_secret,
@@ -584,6 +592,15 @@ impl SignIn {
                     });
                 }
             }
+        }
+    }
+
+    /// Whether the code to enter is one the server emails.
+    fn code_is_emailed(&self) -> bool {
+        match &self.step {
+            Step::NewDevice => true,
+            Step::Verification(methods) => methods.get(self.method) == Some(&TwoStepMethod::Email),
+            _ => false,
         }
     }
 
@@ -818,32 +835,7 @@ impl SignIn {
                     text_field("code", &self.code, "Verification code").into_any_element(),
                 ));
                 if methods.get(self.method) == Some(&TwoStepMethod::Email) {
-                    let dim = cx.theme().colors.text_secondary;
-                    fields.push(if self.email_sent {
-                        div()
-                            .h(px(24.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(dim)
-                            .child("Code sent. Check your email.")
-                            .into_any_element()
-                    } else {
-                        div()
-                            .flex()
-                            .justify_center()
-                            .child(
-                                button("email-code")
-                                    .label("Email Me a Code")
-                                    .style(ButtonStyle::Link)
-                                    .size(px(24.))
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.send_email_code(window, cx)
-                                    })),
-                            )
-                            .into_any_element()
-                    });
+                    fields.push(self.render_email_code("Email Me a Code", cx));
                 }
                 fields
             }
@@ -858,10 +850,38 @@ impl SignIn {
                     .into_any_element(),
                 ),
             ],
-            Step::NewDevice => vec![shaking(
-                text_field("code", &self.code, "Verification code").into_any_element(),
-            )],
+            Step::NewDevice => vec![
+                shaking(text_field("code", &self.code, "Verification code").into_any_element()),
+                self.render_email_code("Email Me a New Code", cx),
+            ],
         }
+    }
+
+    /// The link that has a code emailed, or that one was.
+    fn render_email_code(&self, label: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let row = div().h(px(24.)).flex().items_center().justify_center();
+        if self.email_sent {
+            return row
+                .text_color(cx.theme().colors.text_secondary)
+                .child("Code sent. Check your email.")
+                .into_any_element();
+        }
+        row.child(
+            button("email-code")
+                .label(label)
+                .style(ButtonStyle::Link)
+                .size(px(24.))
+                .disabled(self.busy)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if matches!(this.step, Step::NewDevice) {
+                        // Without a code, the server emails a new one.
+                        this.sign_in(None, None, window, cx);
+                    } else {
+                        this.send_email_code(window, cx);
+                    }
+                })),
+        )
+        .into_any_element()
     }
 }
 
