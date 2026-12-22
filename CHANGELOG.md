@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+
+* When the vault hasn't synced for a day, the sidebar says when it last did
+  and why it doesn't any more, and so does Settings, Accounts. The app tries
+  again by itself first, and goes on trying every five minutes.
+* The sign-in of an account whose login the server ended says so.
+
 ### Changed
 
 * Bundles rbw-ng 1.22.1. With the command line tool turned on, a name that

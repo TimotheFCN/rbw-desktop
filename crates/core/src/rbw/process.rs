@@ -417,13 +417,25 @@ impl From<Failure> for Error {
     }
 }
 
+/// An error as rbw's JSON has it: a failed call's, or a status's failed sync.
 #[derive(serde::Deserialize)]
-struct JsonError {
+pub struct JsonError {
     code: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "bounded")]
     message: String,
     #[serde(default)]
     methods: Vec<u8>,
+}
+
+/// A message for the log, which may quote the server: its start, on one line.
+fn bounded<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    const MAX: usize = 1000;
+    let message = <String as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(message
+        .chars()
+        .take(MAX)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect())
 }
 
 /// How a call failed, from the JSON line `RBW_ERROR_FORMAT=json` prints.
@@ -442,7 +454,7 @@ fn failure(stderr: &str) -> Failure {
     }
 }
 
-fn error_from(error: JsonError) -> Error {
+pub fn error_from(error: JsonError) -> Error {
     match error.code.as_str() {
         "not_logged_in" => Error::NotSignedIn,
         "locked" | "session_invalid" => Error::Locked,
@@ -751,5 +763,17 @@ mod tests {
             .unwrap_err();
         assert_eq!(failure.error, Error::Timeout);
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_message_is_bounded_and_on_one_line() {
+        let long = "x\\n".repeat(4000);
+        let Error::Other(message) =
+            error_from(&format!(r#"{{"code":"other","message":"{long}"}}"#))
+        else {
+            panic!("an error of its own");
+        };
+        assert_eq!(message.chars().count(), 1000);
+        assert!(!message.contains('\n'));
     }
 }

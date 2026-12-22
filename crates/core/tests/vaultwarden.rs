@@ -375,7 +375,9 @@ fn against_vaultwarden() {
     let synced = backend.account(&id).unwrap().last_sync;
     std::thread::sleep(Duration::from_secs(1));
     backend.sync(&id).unwrap();
-    assert!(backend.account(&id).unwrap().last_sync > synced);
+    let account = backend.account(&id).unwrap();
+    assert!(account.last_sync > synced);
+    assert_eq!(account.sync_error, None);
     backend.lock(&id).unwrap();
     assert_eq!(backend.account(&id).unwrap().state, LockState::Locked);
     assert_eq!(backend.items(&id), Err(Error::Locked));

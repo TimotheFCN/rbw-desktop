@@ -18,6 +18,7 @@ mod recent;
 mod reprompt;
 mod settings;
 mod sign_in;
+mod sync_trouble;
 mod touch_id;
 mod tray;
 mod vault;

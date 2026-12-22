@@ -456,6 +456,54 @@ keys Tab Return
 until_true "[[ \$(query 'len(j)' '' profiles --json) == 1 ]]" || true
 step signed-out "[[ \$(query 'len(j)' '' profiles --json) == 1 ]]"
 
+# The server goes away, and the second account's vault is made to look three
+# days old. Half a minute later the app tries another sync by itself, then
+# says so; its Sync Now tries again, and once the server is back, the note
+# goes.
+docker stop -t 1 "$container" >/dev/null
+cli "$profile" sync >/dev/null 2>&1 || true
+failed_at() { query '(j["syncError"] or {}).get("at")' "$profile" status --json; }
+# Whether the bottom of the sidebar, over the account, has something in it:
+# this account has no items, so nothing else reaches there.
+note_shows() {
+	local shot
+	shot=$(printf '%s/%02d-%s.png' "$shots" "$steps" "$1")
+	x11_geometry
+	# the screenshot has 40 points of wallpaper around the window
+	[[ $("$(command -v magick || echo convert)" "$shot" -crop "$((130 * scale))x$((60 * scale))+$(((40 + frame + 25) * scale))+$((40 * scale + win_h - (frame + 130) * scale))" \
+		+repage -colorspace Gray -format '%[fx:standard_deviation>0.03]' info:) == 1 ]]
+}
+step sync-failed-once "! note_shows sync-failed-once && query 'j[\"syncError\"][\"code\"]' '$profile' status --json | grep -qx network"
+before=$(failed_at)
+python3 -I - "$XDG_CACHE_HOME/rbw-$profile" <<'PY'
+import datetime, json, os, pathlib, sys
+(db,) = pathlib.Path(sys.argv[1]).glob("*.json")
+vault = json.loads(db.read_text())
+synced = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=3, hours=1)
+vault["last_sync"] = synced.strftime("%Y-%m-%dT%H:%M:%SZ")
+new = db.with_suffix(".new")
+new.write_text(json.dumps(vault))
+os.replace(new, db)
+PY
+sleep 20
+step sync-not-tried-yet "[[ \$(failed_at) == '$before' ]] && ! note_shows sync-not-tried-yet"
+until_true "[[ \$(failed_at) != '$before' ]]" || until_true "[[ \$(failed_at) != '$before' ]]" || true
+check sync-tried-again "[[ \$(failed_at) != '$before' ]]"
+sleep 3
+step sync-stopped "note_shows sync-stopped"
+before=$(failed_at)
+x11_geometry
+x11_click 60 $((win_h / scale - 2 * frame - 71))
+until_true "[[ \$(failed_at) != '$before' ]]" || true
+step sync-now "[[ \$(failed_at) != '$before' ]] && note_shows sync-now"
+docker start "$container" >/dev/null
+until_true "curl -sf '$server/alive' >/dev/null" || true
+x11_geometry
+x11_click 60 $((win_h / scale - 2 * frame - 71))
+until_true "[[ \$(failed_at) == None ]]" || true
+sleep 3
+step sync-mended "[[ \$(failed_at) == None ]] && ! note_shows sync-mended"
+
 x11_tray_menu Quit
 until_true "! kill -0 $app_pid 2>/dev/null" || true
 check quit-from-tray "! kill -0 $app_pid 2>/dev/null"

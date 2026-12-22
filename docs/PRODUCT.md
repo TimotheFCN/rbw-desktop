@@ -112,7 +112,16 @@ find a password, copy it and save a new one without reading anything.
 * An item's menu moves it to a folder from a submenu, which opens when
   the pointer rests on Move to Folder, as native submenus do.
 * Escape empties the search, keeping the item chosen.
-* Sync runs in the background and on request.
+* Sync runs in the background and on request. Nothing is said of a sync
+  that failed while the next one can mend it: the vault works offline. Once
+  the vault is a day old, the app tries again by itself, half a minute later
+  so that a computer that just woke has its network. If that fails too, the
+  sidebar says when the vault last synced and why, with Sync Now, and the
+  app goes on trying every five minutes. Settings, Accounts says the same of
+  every account. It never suggests signing out, which would lose the vault
+  kept on this computer.
+* When the server ended the login, the account is signed out and its sign-in
+  says so.
 
 ### Generator
 

@@ -4,16 +4,16 @@ use gpui::base::Button as BaseButton;
 use gpui::{
     AnyElement, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _, px, relative,
 };
 use rbw_desktop_core::{APP_NAME, ItemKind};
 use rbw_desktop_ui::{
-    ActiveTheme as _, ButtonStyle, IconName, Look, Opening, Popover, avatar, button, chrome,
-    menu_item, menu_separator, nav_row, popover, row_focus_ring, scroll_area, section_label,
-    selection_track, sidebar,
+    ActiveTheme as _, ButtonStyle, IconName, Look, Opening, Popover, avatar, button, chrome, icon,
+    menu_item, menu_separator, motion, nav_row, popover, row_focus_ring, scroll_area,
+    section_label, selection_track, sidebar,
 };
 
-use super::{Filter, Lock, ShowGenerator, VaultView};
+use super::{Filter, Lock, ShowGenerator, Sync, VaultView};
 use crate::accounts;
 use crate::secondary;
 use crate::settings::{About, OpenSettings};
@@ -96,6 +96,62 @@ impl VaultView {
         self.main_menu_open = false;
         window.focus(&self.list_focus, cx);
         cx.notify();
+    }
+
+    /// Over the account, while its vault doesn't sync: since when, why, and
+    /// another try.
+    fn render_sync_trouble(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let trouble = self.sync_trouble.as_ref()?;
+        let sync_now = button("sync-now")
+            .label("Sync Now")
+            .busy(self.syncing && !self.sync_quietly)
+            .on_click(cx.listener(|this, _, window, cx| this.sync(&Sync, window, cx)));
+        let theme = cx.theme();
+        let block = div()
+            // Its sentence wraps in the sidebar's width, which opening
+            // doesn't tell it.
+            .w(theme.metrics.sidebar_width)
+            .px(theme.metrics.sidebar_padding + px(6.))
+            .pt(px(10.))
+            .pb(px(6.))
+            .flex()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_none()
+                    .pt(px(1.))
+                    .text_color(theme.colors.warning)
+                    .child(icon(IconName::Warning)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(theme.metrics.small_text_size)
+                    .line_height(relative(1.35))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(trouble.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_color(theme.colors.text_secondary)
+                            .child(trouble.reason),
+                    )
+                    .child(
+                        div()
+                            .mt(px(2.))
+                            .ml(px(-2.))
+                            .flex()
+                            .child(sync_now.style(ButtonStyle::Link).size(px(22.))),
+                    ),
+            );
+        motion::reveal("sync-trouble", self.sync_trouble_shown, block, window, cx)
     }
 
     pub(super) fn render_sidebar(
@@ -247,6 +303,7 @@ impl VaultView {
             )
             .child(menu);
 
+        let sync_trouble = self.render_sync_trouble(window, cx);
         sidebar("sidebar")
             .child(header)
             .child(
@@ -259,6 +316,7 @@ impl VaultView {
                     .px(padding)
                     .children(rows),
             )
+            .children(sync_trouble)
             .child(account)
             .into_any_element()
     }

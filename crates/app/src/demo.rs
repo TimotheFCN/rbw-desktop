@@ -10,6 +10,9 @@
 //!   same, but each time the person cancels the prompt instead;
 //! * `slow`: every call takes two seconds, to see what waits;
 //! * `offline`: calls that need the server fail;
+//! * `sync-stopped`: the first account last synced three days ago, and the
+//!   server can't be reached;
+//! * `login-ended`: the server ended the first account's login;
 //! * `no-rbw`, `old-rbw`: rbw missing, or too old;
 //! * `other-rbw`: another rbw, of another version, where a terminal finds
 //!   it; `cli-on`: the command line tool on; `cli-off-path`: its folder
@@ -133,6 +136,17 @@ pub fn backend(demo: &str) -> Result<FakeBackend> {
     }
     if wants("offline") {
         fake.set_offline(true);
+    }
+    if let Some(id) = &first {
+        let hour = Duration::from_secs(60 * 60);
+        if wants("sync-stopped") {
+            fake.stop_syncing(id, 75 * hour, Error::Offline);
+            fake.fail(Operation::Sync, Error::Offline);
+        }
+        if wants("login-ended") {
+            fake.stop_syncing(id, hour, Error::NotSignedIn);
+            fake.sign_out_now(id);
+        }
     }
     if wants("slow") {
         fake.set_latency(Duration::from_secs(2));

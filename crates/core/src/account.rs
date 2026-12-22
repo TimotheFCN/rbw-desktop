@@ -1,5 +1,7 @@
 use std::time::{Duration, SystemTime};
 
+use crate::Error;
+
 /// An account is an rbw profile on this computer, the `RBW_PROFILE` the
 /// command line uses too. The default profile, used when `RBW_PROFILE` is
 /// unset, has the empty name.
@@ -88,6 +90,11 @@ pub struct Account {
     /// changes on every sync, also the background syncs of the agent, so it
     /// tells when to reload the items.
     pub last_sync: Option<SystemTime>,
+    /// Why the last sync failed; `None` once one succeeded, or for an rbw
+    /// that doesn't say. The items are then as of `last_sync`. It says
+    /// nothing about whether the account is signed in, which `state` does:
+    /// a server can refuse a sync while the login stays.
+    pub sync_error: Option<Error>,
 }
 
 /// A two-step login method, as the server offers them.

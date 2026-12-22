@@ -9,7 +9,9 @@ use gpui::{
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString,
     Styled as _, Task, Window, actions, div, point, prelude::FluentBuilder as _, px,
 };
-use rbw_desktop_core::{Account, AccountId, Error, LoginCode, Secret, Server, TwoStepMethod};
+use rbw_desktop_core::{
+    Account, AccountId, Error, LockState, LoginCode, Secret, Server, TwoStepMethod,
+};
 use rbw_desktop_ui::{
     ActiveTheme as _, ButtonStyle, IconName, Opening, app_icon, button, chrome, field_error,
     motion, screen_title, segmented_control, text_field,
@@ -162,6 +164,17 @@ impl SignIn {
     /// The account signed in to, once there is one.
     pub fn account(&self) -> Option<&AccountId> {
         self.existing.as_ref().map(|account| &account.id)
+    }
+
+    /// Whether the account is signed out because the server ended its
+    /// login, rather than for never having had one here.
+    fn login_ended(&self) -> bool {
+        let id = self.account();
+        self.accounts.iter().any(|account| {
+            Some(&account.id) == id
+                && account.state == LockState::SignedOut
+                && account.sync_error == Some(Error::NotSignedIn)
+        })
     }
 
     pub fn set_accounts(&mut self, accounts: Vec<Account>, cx: &mut Context<Self>) {
@@ -616,9 +629,23 @@ impl SignIn {
                 fields.push(text_field("email", &self.email, "Email address").into_any_element());
                 fields
             }
-            Step::Password => vec![shaking(
-                text_field("password", &self.password, "Master password").into_any_element(),
-            )],
+            Step::Password => {
+                let mut fields = vec![shaking(
+                    text_field("password", &self.password, "Master password").into_any_element(),
+                )];
+                if self.login_ended() && self.problem.is_none() {
+                    let theme = cx.theme();
+                    fields.push(
+                        div()
+                            .text_size(theme.metrics.small_text_size)
+                            .text_color(theme.colors.text_secondary)
+                            .text_center()
+                            .child("The server ended your last sign-in.")
+                            .into_any_element(),
+                    );
+                }
+                fields
+            }
             Step::Verification(methods) => {
                 let mut fields = vec![];
                 if methods.len() > 1 {

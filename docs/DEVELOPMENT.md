@@ -26,8 +26,8 @@ installed, Settings says so next to it and the main window once
 
 `RBW_DESKTOP_DEMO`, set even empty, runs it on `FakeBackend` instead
 (`demo.rs`): without words both demo accounts start locked; `first-run`,
-`unlocked`, `signed-out`, `touch-id`, `touch-id-cancel`, `slow`, `offline`, `no-rbw`,
-`old-rbw`, `other-rbw`, `cli-on`, `cli-off-path`, `no-icons`, `big`, `panel`, `settings`, `new-item` and the
+`unlocked`, `signed-out`, `touch-id`, `touch-id-cancel`, `slow`, `offline`, `sync-stopped`,
+`login-ended`, `no-rbw`, `old-rbw`, `other-rbw`, `cli-on`, `cli-off-path`, `no-icons`, `big`, `panel`, `settings`, `new-item` and the
 `ssh-*` words, comma-separated, reach the other states (`demo.rs` lists
 them); `panel` opens the menu bar panel alone, as a click on the item
 would, and `settings` the Settings window over the main one. The demo's
@@ -143,7 +143,8 @@ unlock, a second account, switch, the menu
 bar panel from the stand-in tray (a generated password, a login found by
 its search, the same login among the items used last, lock), closing the
 last window and opening it again from the tray, the lock timeout, the SSH
-agent set up and removed with the vault staying unlocked, sign out, and
+agent set up and removed with the vault staying unlocked, sign out, the
+server gone while the vault turns three days old, then back, and
 Quit from the tray. Each step is
 checked with the `rbw` command line in the same `HOME`, or the clipboard
 with `xclip`, and screenshotted to `target/shots/e2e/NN-step.png`. A stand-in `systemctl` first on `PATH`

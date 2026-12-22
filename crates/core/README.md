@@ -71,7 +71,10 @@ of the item it was read at (`ItemData::revision`), and `edit_item` fails with
 device, instead of overwriting that change.
 
 `account` is cheap (a few milliseconds): poll it every second or two to notice
-locking, unlocking, and syncs through `last_sync`. `Account::touch_id_ready`
+locking, unlocking, and syncs through `last_sync`. `Account::sync_error` is
+why the last sync failed, until one succeeds, and `None` from an rbw too old
+to say. Whether the account is signed in comes from `state`, never from that
+error. `Account::touch_id_ready`
 says when `unlock_with_touch_id` can work: once Touch ID unlock is on and the
 account was unlocked with its password since its agent started.
 
@@ -132,7 +135,7 @@ service would run the bundled `rbw-agent` from a path that goes away.
 The fake backend has knobs for the interface's states: `set_latency` and
 `set_latency_of` one `Operation`, `fail_next` and `fail` one `Operation`
 until `succeed`, `set_offline`, `set_touch_id`, `sign_out_now` and
-`unlock_now` an account, `set_ssh_supported` and `set_ssh_uses` for the
+`unlock_now` an account, `stop_syncing` one, `set_ssh_supported` and `set_ssh_uses` for the
 SSH agent's states, `set_other_rbw` and `set_command_line_on_path`. A
 self-hosted address with
 `.invalid` in it leads to no Bitwarden server.

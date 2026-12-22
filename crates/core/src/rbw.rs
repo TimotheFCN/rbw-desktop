@@ -613,6 +613,7 @@ fn account_from(id: AccountId, status: StatusJson) -> Account {
         },
         touch_id_ready: status.touch_id,
         last_sync: status.last_sync.as_deref().and_then(json::parse_time),
+        sync_error: status.sync_error.map(process::error_from),
     }
 }
 

@@ -520,6 +520,17 @@ pub struct StatusJson {
     #[serde(default)]
     pub last_sync: Option<String>,
     pub touch_id: bool,
+    /// Why the last sync failed, from rbw-ng 1.22 on. One that doesn't read
+    /// counts as none: the rest of the status matters more.
+    #[serde(default, deserialize_with = "lenient")]
+    pub sync_error: Option<super::process::JsonError>,
+}
+
+fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 #[derive(serde::Deserialize)]
@@ -637,6 +648,8 @@ fn days_in(year: i64, month: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Error;
+    use crate::rbw::process::error_from;
 
     #[test]
     fn lists_without_secrets() {
@@ -808,6 +821,36 @@ mod tests {
         assert_eq!(profiles[1].profile.as_deref(), Some("work"));
         assert_eq!(profiles[1].status.user_email, None);
         assert_eq!(profiles[1].status.last_sync, None);
+        // an rbw from before sync errors
+        assert!(profiles[0].status.sync_error.is_none());
+    }
+
+    #[test]
+    fn a_status_with_why_the_last_sync_failed() {
+        let sync_error = |json: &str| {
+            let status: StatusJson = serde_json::from_str(&format!(
+                r#"{{"status":"unlocked","serverUrl":null,"userEmail":null,
+                     "lastSync":"2026-11-24T09:41:07Z","touchId":false,"syncError":{json}}}"#
+            ))
+            .unwrap();
+            assert_eq!(status.status, "unlocked", "{json}");
+            status.sync_error.map(error_from)
+        };
+        let failed = |code: &str| {
+            sync_error(&format!(
+                r#"{{"code":"{code}","message":"m","at":"2026-11-24T10:41:07Z","status":502}}"#
+            ))
+        };
+        assert_eq!(sync_error("null"), None);
+        assert_eq!(failed("network"), Some(Error::Offline));
+        // whatever the code, the status says whether the account is signed in
+        assert_eq!(failed("not_logged_in"), Some(Error::NotSignedIn));
+        assert_eq!(failed("server"), Some(Error::Server("m".into())));
+        assert_eq!(failed("brand_new"), Some(Error::Other("m".into())));
+        // what doesn't read is no error, and leaves the status
+        for broken in [r#""network""#, "{}", "7", r#"{"code":1}"#, "[]"] {
+            assert_eq!(sync_error(broken), None, "{broken}");
+        }
     }
 
     #[test]

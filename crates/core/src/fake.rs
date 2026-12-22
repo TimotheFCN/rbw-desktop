@@ -96,6 +96,7 @@ struct FakeAccount {
     registered: bool,
     last_use: Instant,
     last_sync: Option<SystemTime>,
+    sync_error: Option<Error>,
     settings: AccountSettings,
     items: Vec<Item>,
     folders: Vec<Folder>,
@@ -140,6 +141,7 @@ impl FakeBackend {
                 registered: true,
                 last_use: Instant::now(),
                 last_sync: Some(SystemTime::now() - Duration::from_secs(600)),
+                sync_error: None,
                 settings: AccountSettings {
                     lock_timeout: Duration::from_secs(3600),
                     touch_id: touch_id.then_some(true),
@@ -223,6 +225,16 @@ impl FakeBackend {
     /// [`Error::Offline`]; the local copy of the vault still reads.
     pub fn set_offline(&self, offline: bool) {
         self.state().offline = offline;
+    }
+
+    /// Makes the account's last sync one from `ago`, and the ones since fail
+    /// with `error`. [`FakeBackend::fail`] or [`FakeBackend::set_offline`]
+    /// makes the next ones fail too.
+    pub fn stop_syncing(&self, account: &AccountId, ago: Duration, error: Error) {
+        if let Ok(account) = self.state().account_mut(account) {
+            account.last_sync = Some(SystemTime::now() - ago);
+            account.sync_error = Some(error);
+        }
     }
 
     /// Whether this computer has Touch ID. By default only on macOS.
@@ -399,6 +411,7 @@ impl FakeAccount {
                 && self.settings.touch_id == Some(true)
                 && self.state == LockState::Locked,
             last_sync: self.last_sync,
+            sync_error: self.sync_error.clone(),
         }
     }
 
@@ -506,6 +519,7 @@ impl FakeAccount {
         self.touch_id_ready = true;
         self.last_use = Instant::now();
         self.last_sync = Some(SystemTime::now());
+        self.sync_error = None;
         Ok(())
     }
 
@@ -698,6 +712,7 @@ impl Backend for FakeBackend {
             registered: false,
             last_use: Instant::now(),
             last_sync: None,
+            sync_error: None,
             settings: AccountSettings {
                 lock_timeout: Duration::from_secs(3600),
                 touch_id: touch_id.then_some(false),
@@ -795,8 +810,14 @@ impl Backend for FakeBackend {
     }
 
     fn sync(&self, account: &AccountId) -> Result<()> {
-        self.online(Operation::Sync)?.unlocked(account)?.last_sync = Some(SystemTime::now());
-        Ok(())
+        let synced = self.online(Operation::Sync).map(drop);
+        let mut state = self.state();
+        let account = state.unlocked(account)?;
+        account.sync_error = synced.clone().err();
+        if synced.is_ok() {
+            account.last_sync = Some(SystemTime::now());
+        }
+        synced
     }
 
     fn items(&self, account: &AccountId) -> Result<Vec<ItemSummary>> {
@@ -1556,6 +1577,29 @@ mod tests {
             fake.cached_website_icon(&id, with_website).unwrap(),
             Some(None)
         );
+    }
+
+    #[test]
+    fn a_failed_sync_says_why_until_one_succeeds() {
+        let fake = unlocked();
+        let id = personal();
+        let day = Duration::from_secs(24 * 60 * 60);
+        fake.stop_syncing(&id, day, Error::NotSignedIn);
+        let before = fake.account(&id).unwrap();
+        assert_eq!(before.sync_error, Some(Error::NotSignedIn));
+        assert_eq!(before.state, LockState::Unlocked);
+
+        fake.set_offline(true);
+        assert_eq!(fake.sync(&id), Err(Error::Offline));
+        let failed = fake.account(&id).unwrap();
+        assert_eq!(failed.sync_error, Some(Error::Offline));
+        assert_eq!(failed.last_sync, before.last_sync);
+
+        fake.set_offline(false);
+        fake.sync(&id).unwrap();
+        let synced = fake.account(&id).unwrap();
+        assert_eq!(synced.sync_error, None);
+        assert!(synced.last_sync > before.last_sync);
     }
 
     #[test]
