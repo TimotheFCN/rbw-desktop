@@ -53,8 +53,11 @@ find a password, copy it and save a new one without reading anything.
   shows the page's address, to open or copy when no browser opened. Cancel
   goes back to the password.
 * Several accounts side by side, each locked or unlocked on its own. Switch
-  from the bottom of the sidebar. Sign out removes the account from this
-  computer.
+  from the bottom of the sidebar.
+* Sign out removes an account's vault from this computer, but keeps the
+  account in the list, with its settings: showing it leads to its sign-in.
+  A signed-out account can be removed from the computer, settings and SSH
+  agent included, unless it is signed in to before that is confirmed.
 
 ### Locking
 
@@ -179,7 +182,8 @@ find a password, copy it and save a new one without reading anything.
 * A page in Settings shows whether rbw's SSH agent is installed and running,
   which agent `ssh` currently uses, and the keys it serves.
 * Install and remove the agent service from that page, and choose whether
-  each use asks for confirmation.
+  each use asks for confirmation. An agent set up for an account that is
+  signed out shows there too, to be removed.
 
 ### Settings
 

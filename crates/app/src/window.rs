@@ -22,7 +22,7 @@ use rbw_desktop_ui::{
 
 use crate::CloseWindow;
 use crate::accounts::{self, Accounts, Refreshed, Request};
-use crate::alerts::{self, Alerts};
+use crate::alerts::Alerts;
 use crate::backend;
 use crate::command_line::OtherRbwNotice;
 use crate::lock::LockScreen;
@@ -499,12 +499,14 @@ impl MainWindow {
                 accounts::refresh(cx);
             }
             Request::SignOut(id) => {
-                let Some(account) = self.account_list(cx).into_iter().find(|a| a.id == id) else {
-                    return;
-                };
-                accounts::sign_out(&account, window, cx, |error, window, cx| {
-                    alerts::toast(backend::describe(&error), window, cx);
-                });
+                if let Some(account) = self.account_list(cx).iter().find(|a| a.id == id) {
+                    accounts::sign_out(account, window, cx);
+                }
+            }
+            Request::Remove(id) => {
+                if let Some(account) = self.account_list(cx).iter().find(|a| a.id == id) {
+                    accounts::remove(account, window, cx);
+                }
             }
         }
     }

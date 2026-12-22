@@ -11,12 +11,16 @@ use gpui::{
 };
 use rbw_desktop_ui::{ConfirmDialog, ConfirmEvent, Confirmation, SheetSlot, ToastSlot};
 
+use crate::accounts::Accounts;
+
 pub struct Alerts {
     slot: SheetSlot,
     /// Where the keyboard was before the alert, to go back there after.
     focus_return: Option<FocusHandle>,
     toast: ToastSlot,
     _dialog_events: Option<Subscription>,
+    /// Takes the alert away once what it asks about has changed.
+    _accounts: Option<Subscription>,
 }
 
 /// Each window's alerts.
@@ -33,6 +37,7 @@ impl Alerts {
             focus_return: None,
             toast: ToastSlot::default(),
             _dialog_events: None,
+            _accounts: None,
         });
         let by_window = &mut cx.default_global::<ByWindow>().0;
         by_window.retain(|_, alerts| alerts.upgrade().is_some());
@@ -50,12 +55,16 @@ impl Alerts {
     /// Takes the alert away, such as with the screen it was about.
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
         self.slot.dismiss();
+        // no longer to be answered while it leaves
+        self._dialog_events = None;
+        self._accounts = None;
         cx.notify();
     }
 
     fn confirm(
         &mut self,
         confirmation: Confirmation,
+        still: impl Fn(&App) -> bool + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Window, &mut App) + 'static,
@@ -66,6 +75,7 @@ impl Alerts {
             Some(
                 cx.subscribe_in(&dialog, window, move |this, _, event, window, cx| {
                     this.slot.dismiss();
+                    this._accounts = None;
                     if let Some(focus) = this.focus_return.take() {
                         window.focus(&focus, cx);
                     }
@@ -75,6 +85,17 @@ impl Alerts {
                         window.defer(cx, then);
                     }
                     cx.notify();
+                }),
+            );
+        self._accounts =
+            Some(
+                cx.observe_in(&Accounts::global(cx), window, move |this, _, window, cx| {
+                    if !still(cx) {
+                        this.dismiss(cx);
+                        if let Some(focus) = this.focus_return.take() {
+                            window.focus(&focus, cx);
+                        }
+                    }
                 }),
             );
         self.focus_return = window.focused(cx);
@@ -103,10 +124,25 @@ pub fn confirm(
     cx: &mut App,
     then: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
+    confirm_while(confirmation, |_| true, window, cx, then);
+}
+
+/// [`confirm`] for a question that only makes sense while `still` is true:
+/// it goes unanswered once the accounts change and it no longer is.
+pub fn confirm_while(
+    confirmation: Confirmation,
+    still: impl Fn(&App) -> bool + 'static,
+    window: &mut Window,
+    cx: &mut App,
+    then: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
     window.defer(cx, move |window, cx| {
+        if !still(cx) {
+            return;
+        }
         if let Some(alerts) = Alerts::of(window, cx) {
             alerts.update(cx, |alerts, cx| {
-                alerts.confirm(confirmation, window, cx, then)
+                alerts.confirm(confirmation, still, window, cx, then)
             });
         }
     });

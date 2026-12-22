@@ -45,8 +45,12 @@ pub struct SshPage {
     account: Option<AccountId>,
     /// Chooses the account, when there are several.
     chooser: Entity<Select>,
-    /// The accounts the chooser lists, in its order.
+    /// The accounts the chooser lists, in its order: those signed in to,
+    /// and the one whose agent is set up.
     choices: Vec<AccountId>,
+    /// The account whose agent is set up, as far as the page knows. It
+    /// stays set up when that account is signed out of.
+    owner: Option<AccountId>,
     status: Load<SshAgentStatus>,
     busy: Option<Busy>,
     problem: Option<&'static str>,
@@ -88,6 +92,7 @@ impl SshPage {
             account: None,
             chooser,
             choices: vec![],
+            owner: None,
             status: Load::Loading,
             busy: None,
             problem: None,
@@ -112,13 +117,15 @@ impl SshPage {
     }
 
     /// Lists the accounts in the chooser, and picks one to show if none is:
-    /// an unlocked one, whose keys can be listed, or the first.
+    /// an unlocked one, whose keys can be listed, or the first signed in to.
     fn follow_accounts(&mut self, cx: &mut Context<Self>) {
         let accounts: Vec<Account> = Accounts::global(cx)
             .read(cx)
             .list()
             .iter()
-            .filter(|account| account.state != LockState::SignedOut)
+            .filter(|account| {
+                account.state != LockState::SignedOut || self.owner.as_ref() == Some(&account.id)
+            })
             .cloned()
             .collect();
         if self
@@ -129,6 +136,11 @@ impl SshPage {
             let account = accounts
                 .iter()
                 .find(|account| account.state == LockState::Unlocked)
+                .or_else(|| {
+                    accounts
+                        .iter()
+                        .find(|account| account.state != LockState::SignedOut)
+                })
                 .or_else(|| accounts.first())
                 .map(|account| account.id.clone());
             if account != self.account {
@@ -173,8 +185,7 @@ impl SshPage {
             return;
         }
         let Some(account) = self.account.clone() else {
-            self.status = Load::Failed(Error::AccountNotFound);
-            cx.notify();
+            self.look_for_owner(cx);
             return;
         };
         let asked = account.clone();
@@ -183,6 +194,11 @@ impl SshPage {
             move |backend| backend.ssh_agent(&asked),
             move |this, result, cx| {
                 if this.account.as_ref() != Some(&account) {
+                    return;
+                }
+                if let Ok(status) = &result
+                    && this.learn_owner(&account, &status.service, cx)
+                {
                     return;
                 }
                 // Until someone chooses, show the account whose agent it is.
@@ -203,6 +219,61 @@ impl SshPage {
                 cx.notify();
             },
         );
+    }
+
+    /// Nobody is signed in: the agent may still be set up for an account
+    /// that is signed out, which any of them can tell.
+    fn look_for_owner(&mut self, cx: &mut Context<Self>) {
+        let any = Accounts::global(cx)
+            .read(cx)
+            .list()
+            .first()
+            .map(|account| account.id.clone());
+        let Some(any) = any else {
+            self.status = Load::Failed(Error::AccountNotFound);
+            cx.notify();
+            return;
+        };
+        let asked = any.clone();
+        self.load_task = backend::request(
+            cx,
+            move |backend| backend.ssh_service(&asked),
+            move |this, result, cx| {
+                if this.account.is_some() {
+                    return;
+                }
+                if let Ok(service) = &result
+                    && this.learn_owner(&any, service, cx)
+                {
+                    return;
+                }
+                this.status = Load::Failed(Error::AccountNotFound);
+                cx.notify();
+            },
+        );
+    }
+
+    /// Keeps whose agent is set up, given what `account` says of its own.
+    /// Whether the page now shows another account than it did, which it
+    /// then asks for.
+    fn learn_owner(
+        &mut self,
+        account: &AccountId,
+        service: &SshService,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let owner = owner(account, service);
+        if self.owner == owner {
+            return false;
+        }
+        self.owner = owner;
+        let before = self.account.clone();
+        self.follow_accounts(cx);
+        let changed = self.account != before;
+        if changed {
+            self.refresh(cx);
+        }
+        changed
     }
 
     fn set_up(&mut self, cx: &mut Context<Self>) {
@@ -231,7 +302,10 @@ impl SshPage {
             title: "Remove the SSH agent?".into(),
             // launchd stops the agent's process, which holds the unlocked
             // vault.
-            message: if cfg!(target_os = "macos") {
+            message: if self.signed_out(cx).is_some() {
+                "It has no keys to offer while the account is signed out. You can set it up \
+                 again once you sign in."
+            } else if cfg!(target_os = "macos") {
                 "ssh and git stop using the keys in your vault, and the vault locks. You \
                  can set it up again at any time."
             } else {
@@ -285,7 +359,11 @@ impl SshPage {
             }
             this.busy = None;
             match result {
-                Ok(status) => this.status = Load::Ready(status),
+                Ok(status) => {
+                    if !this.learn_owner(&account, &status.service, cx) {
+                        this.status = Load::Ready(status);
+                    }
+                }
                 Err(error) => {
                     this.problem = Some(match error {
                         Error::SshAgentUnsupported => {
@@ -311,6 +389,12 @@ impl SshPage {
         self.copied.set(what, cx, |this| &mut this.copied);
     }
 
+    /// The name of the account shown, if it is signed out.
+    fn signed_out(&self, cx: &App) -> Option<String> {
+        let account = Accounts::global(cx).read(cx).get(self.account.as_ref()?)?;
+        (account.state == LockState::SignedOut).then(|| accounts::name(account))
+    }
+
     fn render_status(&self, status: &SshAgentStatus, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let colors = &theme.colors;
@@ -327,6 +411,9 @@ impl SshPage {
         };
         let accounts = Accounts::global(cx).read(cx);
         let state = match &status.service {
+            SshService::Installed if self.signed_out(cx).is_some() => {
+                value(off, "Set up, but signed out".into())
+            }
             SshService::Installed if status.running => value(on, "On".into()),
             SshService::Installed => value(on, "On, starts when needed".into()),
             SshService::NotInstalled => value(off, "Not set up".into()),
@@ -339,7 +426,7 @@ impl SshPage {
             SshService::Unsupported => value(off, "Not available here".into()),
         };
         let mut rows = vec![setting_row("SSH agent", None, state, cx)];
-        if status.service == SshService::Installed {
+        if status.service == SshService::Installed && self.signed_out(cx).is_none() {
             let uses = match &status.ssh_uses {
                 SshUses::Rbw => value(on, "Yes".into()),
                 SshUses::Other(_) => value(warn, "No, another agent".into()),
@@ -403,6 +490,7 @@ impl SshPage {
     fn render_help(&self, status: &SshAgentStatus, cx: &mut Context<Self>) -> Option<AnyElement> {
         if status.service != SshService::Installed
             || !matches!(status.ssh_uses, SshUses::Other(_) | SshUses::None)
+            || self.signed_out(cx).is_some()
         {
             return None;
         }
@@ -461,6 +549,9 @@ impl SshPage {
 
     fn render_keys(&self, status: &SshAgentStatus, cx: &mut Context<Self>) -> AnyElement {
         let rows: Vec<AnyElement> = match &status.keys {
+            _ if let Some(name) = self.signed_out(cx) => {
+                vec![note_row(format!("Sign in to {name} to use its keys."), cx)]
+            }
             None => vec![note_row("Unlock the vault to see its keys.", cx)],
             Some(keys) if keys.is_empty() => vec![note_row("This vault has no SSH keys.", cx)],
             Some(keys) => keys.iter().map(|key| self.render_key(key, cx)).collect(),
@@ -509,14 +600,23 @@ impl SshPage {
     }
 }
 
-fn note_row(text: &'static str, cx: &App) -> AnyElement {
+/// The account whose agent is set up, given what `account` says of its own.
+fn owner(account: &AccountId, service: &SshService) -> Option<AccountId> {
+    match service {
+        SshService::Installed => Some(account.clone()),
+        SshService::InstalledForOther(other) => Some(other.clone()),
+        SshService::NotInstalled | SshService::Unsupported => None,
+    }
+}
+
+fn note_row(text: impl Into<SharedString>, cx: &App) -> AnyElement {
     div()
         .flex()
         .items_center()
         .min_h(px(44.))
         .px(px(13.))
         .text_color(cx.theme().colors.text_secondary)
-        .child(text)
+        .child(text.into())
         .into_any_element()
 }
 
@@ -578,6 +678,7 @@ impl Render for SshPage {
             Load::Ready(status) => {
                 let status = status.clone();
                 let account = self.account.clone();
+                let signed_out = self.signed_out(cx).is_some();
                 let mut parts = vec![self.render_status(&status, cx)];
                 parts.extend(self.render_action(&status, cx));
                 if status.service == SshService::Unsupported {
@@ -593,7 +694,7 @@ impl Render for SshPage {
                 parts.extend(self.render_help(&status, cx));
                 if status.service != SshService::Unsupported {
                     parts.push(self.render_keys(&status, cx));
-                    let confirm = account.and_then(|id| {
+                    let confirm = account.filter(|_| !signed_out).and_then(|id| {
                         let confirm = self.store.read(cx).get(&id)?.ssh_confirm;
                         Some((id, confirm))
                     });
@@ -636,6 +737,16 @@ impl Render for SshPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_agent_is_one_accounts() {
+        let (home, work) = (AccountId::default(), AccountId::new("work"));
+        assert_eq!(owner(&home, &SshService::Installed), Some(home.clone()));
+        let other = SshService::InstalledForOther(work.clone());
+        assert_eq!(owner(&home, &other), Some(work));
+        assert_eq!(owner(&home, &SshService::NotInstalled), None);
+        assert_eq!(owner(&home, &SshService::Unsupported), None);
+    }
 
     #[test]
     fn a_path_pastes_as_one_word() {
