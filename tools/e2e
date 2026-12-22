@@ -489,12 +489,10 @@ sleep 0.5
 check panel-closed "[[ -z \$(xdotool search --name '^Fastwarden\$') ]]"
 printf nothing | xclip -selection clipboard
 panel_open
-# It shows the items used last as it knew them, then as they are, with this
-# one first.
-until_true "[[ \$(look 58 120 150 34) == '$router_row' ]]" || true
+# This login comes first from the start: Return doesn't wait for anything.
 keys Return
 until_true "[[ \$(clipboard) == router-password ]]" || true
-step panel-recent-copied "[[ \$(clipboard) == router-password ]]"
+step panel-recent-copied "[[ \$(clipboard) == router-password && \$(look 58 120 150 34) == '$router_row' ]]"
 # Lock, at the end of the panel's last row.
 x11_click 279 461
 until_true "query 'j[\"status\"]' '' status --json | grep -qx locked" || true

@@ -729,7 +729,7 @@ impl VaultView {
                         this.items = Load::Ready(Arc::new(loaded.items));
                         this.holds = loaded.holds;
                         this.folders = loaded.folders;
-                        this.recent = loaded.recent;
+                        this.recent = vault_cache::recent(&account, loaded.recent, cx);
                         Icons::global(cx).update(cx, |icons, cx| {
                             icons.prefetch(&account, loaded.ahead.iter().map(|item| &**item), cx)
                         });

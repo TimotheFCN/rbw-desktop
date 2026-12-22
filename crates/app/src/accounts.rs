@@ -258,6 +258,14 @@ impl Accounts {
     }
 }
 
+/// Whether the account is unlocked, as far as the app knows.
+pub fn unlocked(id: &AccountId, cx: &App) -> bool {
+    let accounts = Accounts::global(cx).read(cx);
+    accounts
+        .get(id)
+        .is_some_and(|account| account.state == LockState::Unlocked)
+}
+
 /// The accounts unlocked `before` that aren't any more `now`: locked,
 /// signed out or removed.
 fn closed(before: &[Account], now: &[Account]) -> Vec<AccountId> {

@@ -32,6 +32,9 @@
   once when the window comes to the front or someone starts typing in the
   search. What was typed until then, such as the master password, stood
   there in clear text.
+* The menu bar panel opens with the item used last in the first row. It
+  could show an older order for a moment, in which Return copied from the
+  wrong item. While it is open, its rows no longer change places.
 * Signing out no longer leaves on this computer a website's icon that was
   still being fetched or, when the app quits right after, the icons and the
   ids of the items used last.

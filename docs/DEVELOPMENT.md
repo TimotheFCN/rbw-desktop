@@ -381,6 +381,10 @@ from `GeneratorOptions::strength`, never from the value.
 **Recently used.** Call `recent::used(account, item, cx)` when something of
 an item is copied, when it is opened with a click or its website opened,
 and when it is saved; the panel lists them. Ids only, kept by the backend.
+Nothing but the app writes them, so `vault_cache` puts what was used since
+the account unlocked on top of what the backend reads, which may be older.
+While the panel is open its rows keep their order and the selection its
+item, whatever is read meanwhile, as Return may be on its way.
 
 **The current account** is the shared accounts' `current()`: the one the
 main window chose last (`choose`), else the first unlocked, else the
