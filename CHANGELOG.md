@@ -8,6 +8,8 @@
   and why it doesn't any more, and so does Settings, Accounts. The app tries
   again by itself first, and goes on trying every five minutes.
 * The sign-in of an account whose login the server ended says so.
+* Signing in through an organization's page (SSO) shows the page's address,
+  to open or copy when no browser opens, and can be canceled.
 
 ### Changed
 
@@ -22,6 +24,7 @@
 * The SSH agent signs with ECDSA keys, and no longer offers security keys
   (`sk-` types) kept in the vault, which it can't sign with.
 * An SSO login that the browser never finishes gives up after 10 minutes.
+  The app no longer gives up on it after two.
 
 ## [0.3.0] - 2026-12-19
 

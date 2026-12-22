@@ -18,6 +18,7 @@ mod item;
 mod rbw;
 mod secret;
 mod settings;
+mod sign_in;
 mod ssh;
 
 /// The app's id, wherever a system names it: the macOS bundle identifier
@@ -44,6 +45,7 @@ pub use item::{
 pub use rbw::{RBW_ENV, REQUIRED_RBW, RbwBackend, session_dir};
 pub use secret::Secret;
 pub use settings::{Preferences, SortOrder, WindowPlace};
+pub use sign_in::{SignInWatch, SsoPage};
 pub use ssh::{SshAgentStatus, SshKeySummary, SshService, SshUses};
 
 pub trait Backend: Send + Sync {
@@ -65,11 +67,16 @@ pub trait Backend: Send + Sync {
     /// fails with [`Error::RegistrationRequired`] when the server wants
     /// [`Backend::register_device`] first, and with [`Error::WrongServer`]
     /// when the account's server address leads to no Bitwarden server.
+    ///
+    /// An account whose organization has single sign-on goes on in a
+    /// browser: `watch` then hears of the page, and the call waits up to
+    /// ten minutes for the person, or until [`SignInWatch::cancel`].
     fn sign_in(
         &self,
         account: &AccountId,
         password: &Secret,
         code: Option<&LoginCode>,
+        watch: &SignInWatch,
     ) -> Result<()>;
 
     /// Registers this computer with the server for a signed-out account,
@@ -87,8 +94,14 @@ pub trait Backend: Send + Sync {
     ) -> Result<()>;
 
     /// Asks the server to email a two-step login code, for an account that
-    /// offers [`TwoStepMethod::Email`].
-    fn send_email_code(&self, account: &AccountId, password: &Secret) -> Result<()>;
+    /// offers [`TwoStepMethod::Email`]. It starts a sign-in, so it can go
+    /// through the browser as [`Backend::sign_in`] does.
+    fn send_email_code(
+        &self,
+        account: &AccountId,
+        password: &Secret,
+        watch: &SignInWatch,
+    ) -> Result<()>;
 
     /// Signs out and removes the account and its local data from this
     /// computer, for the command line too.

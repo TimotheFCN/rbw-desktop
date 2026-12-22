@@ -3,6 +3,7 @@
 //! to an account that is signed out. Every step goes back, and an account
 //! added for a sign-in that is then abandoned is removed again.
 
+use futures::StreamExt as _;
 use gpui::base::input::{InputEvent, InputState};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
@@ -10,15 +11,18 @@ use gpui::{
     Styled as _, Task, Window, actions, div, point, prelude::FluentBuilder as _, px,
 };
 use rbw_desktop_core::{
-    Account, AccountId, Error, LockState, LoginCode, Secret, Server, TwoStepMethod,
+    Account, AccountId, Error, LockState, LoginCode, Secret, Server, SignInWatch, SsoPage,
+    TwoStepMethod,
 };
 use rbw_desktop_ui::{
-    ActiveTheme as _, ButtonStyle, IconName, Opening, app_icon, button, chrome, field_error,
-    motion, screen_title, segmented_control, text_field,
+    ActiveTheme as _, ButtonStyle, IconName, Opening, app_icon, button, card, chrome, field_error,
+    field_row, icon, motion, screen_title, segmented_control, text_field,
 };
 
-use crate::accounts::{self, AccountMenu, Request};
+use crate::accounts::{self, AccountMenu, Accounts, Request};
 use crate::backend;
+use crate::clipboard;
+use crate::copied::CopiedSlot;
 
 actions!(sign_in, [Back]);
 
@@ -76,6 +80,14 @@ pub struct SignIn {
     /// Counts wrong entries, each of which shakes the field.
     wrong: usize,
     busy: bool,
+    /// The sign-in under way, to end it.
+    watch: SignInWatch,
+    /// The page the sign-in goes on at in a browser, which shows in place
+    /// of the step while it waits for the person.
+    browser: Option<SsoPage>,
+    browser_focus: FocusHandle,
+    browser_task: Task<()>,
+    address_copied: CopiedSlot<()>,
     menu_open: bool,
     menu_focus: FocusHandle,
     task: Task<()>,
@@ -125,6 +137,15 @@ impl SignIn {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // A sign-in that nobody waits for any more ends with its screen,
+        // before the account made for it goes: in a browser, it would hold
+        // on for minutes.
+        cx.on_release(|this, cx| this.end_sign_in(cx)).detach();
+        cx.on_app_quit(|this, cx| {
+            this.end_sign_in(cx);
+            async {}
+        })
+        .detach();
         let mut input = |placeholder: &'static str, masked: bool| {
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
@@ -155,6 +176,11 @@ impl SignIn {
             problem: None,
             wrong: 0,
             busy: false,
+            watch: SignInWatch::default(),
+            browser: None,
+            browser_focus: cx.focus_handle(),
+            browser_task: Task::ready(()),
+            address_copied: CopiedSlot::new(),
             menu_open: false,
             menu_focus: cx.focus_handle(),
             task: Task::ready(()),
@@ -223,8 +249,56 @@ impl SignIn {
         self.generation += 1;
         self.problem = None;
         self.busy = false;
+        self.browser = None;
         self.focus_step(window, cx);
         cx.notify();
+    }
+
+    /// A watch for a new sign-in, which shows the page it goes on at.
+    fn watch_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SignInWatch {
+        let (send, mut pages) = futures::channel::mpsc::unbounded();
+        self.watch = SignInWatch::new(move |page| {
+            // the screen may have gone meanwhile
+            let _ = send.unbounded_send(page);
+        });
+        self.browser_task = cx.spawn_in(window, async move |this, cx| {
+            while let Some(page) = pages.next().await {
+                this.update_in(cx, |this, window, cx| this.show_browser(page, window, cx))
+                    .ok();
+            }
+        });
+        self.watch.clone()
+    }
+
+    fn show_browser(&mut self, page: SsoPage, window: &mut Window, cx: &mut Context<Self>) {
+        self.browser = Some(page);
+        self.address_copied.clear();
+        self.went_back = false;
+        self.generation += 1;
+        window.focus(&self.browser_focus, cx);
+        cx.notify();
+    }
+
+    /// Ends the sign-in waiting in the browser, for the step it came from.
+    fn cancel_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.watch.cancel();
+        self.task = Task::ready(());
+        self.browser_task = Task::ready(());
+        self.go(self.step.clone(), true, window, cx);
+    }
+
+    /// Ends the sign-in under way as its screen goes, unless the account is
+    /// signed in already, which may be why it goes: rbw is about to finish.
+    fn end_sign_in(&self, cx: &App) {
+        let signed_in = self.account().is_some_and(|id| {
+            Accounts::global(cx)
+                .read(cx)
+                .get(id)
+                .is_some_and(|account| account.state != LockState::SignedOut)
+        });
+        if !signed_in {
+            self.watch.cancel();
+        }
     }
 
     fn focus_step(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -238,6 +312,10 @@ impl SignIn {
     }
 
     fn back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
+        if self.browser.is_some() {
+            self.cancel_browser(window, cx);
+            return;
+        }
         if self.busy {
             return;
         }
@@ -359,6 +437,7 @@ impl SignIn {
             self.add_then_sign_in(code, api_key, window, cx);
             return;
         };
+        let watch = self.watch_sign_in(window, cx);
         self.task = backend::request_network_in(
             window,
             cx,
@@ -366,7 +445,7 @@ impl SignIn {
                 if let Some((key_id, secret)) = &api_key {
                     backend.register_device(&id, key_id, secret)?;
                 }
-                backend.sign_in(&id, &password, code.as_ref())?;
+                backend.sign_in(&id, &password, code.as_ref(), &watch)?;
                 Ok(id)
             },
             |this, result, window, cx| {
@@ -431,6 +510,11 @@ impl SignIn {
 
     fn fail(&mut self, error: Error, window: &mut Window, cx: &mut Context<Self>) {
         self.busy = false;
+        let in_browser = self.browser.is_some();
+        if in_browser {
+            // Back to the step it came from, unless the error has another.
+            self.go(self.step.clone(), true, window, cx);
+        }
         match error {
             Error::TwoStepRequired { mut methods } if !methods.is_empty() => {
                 // The authenticator app first: it needs nothing sent.
@@ -468,7 +552,7 @@ impl SignIn {
                     Error::TwoStepUnsupported | Error::TwoStepRequired { .. } => {
                         "This account's two-step login method can't be used here."
                     }
-                    ref error => backend::describe(error),
+                    ref error => describe(error, in_browser),
                 });
                 if matches!(
                     error,
@@ -496,18 +580,23 @@ impl SignIn {
         let password = Secret::new(self.password.read(cx).value().to_string());
         self.busy = true;
         cx.notify();
+        let watch = self.watch_sign_in(window, cx);
         self.task = backend::request_network_in(
             window,
             cx,
-            move |backend| backend.send_email_code(&id, &password),
+            move |backend| backend.send_email_code(&id, &password, &watch),
             |this, result, window, cx| {
                 this.busy = false;
+                let in_browser = this.browser.is_some();
+                if in_browser {
+                    this.go(this.step.clone(), true, window, cx);
+                }
                 match result {
                     Ok(()) => {
                         this.email_sent = true;
                         this.code.update(cx, |code, cx| code.focus(window, cx));
                     }
-                    Err(error) => this.problem = Some(backend::describe(&error)),
+                    Err(error) => this.problem = Some(describe(&error, in_browser)),
                 }
                 cx.notify();
             },
@@ -518,6 +607,12 @@ impl SignIn {
         let email = self.email(cx);
         // A sentence takes the column's width, so that a long one wraps.
         let line = |text: String| Some(div().flex_1().min_w_0().child(text).into_any_element());
+        if self.browser.is_some() {
+            return (
+                "Continue in Your Browser".into(),
+                line("Sign in on your organization’s page.".into()),
+            );
+        }
         match &self.step {
             Step::Account if self.first => (
                 "Welcome".into(),
@@ -584,6 +679,39 @@ impl SignIn {
                 cx,
             ))
             .into_any_element()
+    }
+
+    /// The sign-in going on in a browser: the page's address, for when none
+    /// came up, to copy or to open again.
+    fn render_browser(&mut self, page: SsoPage, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = cx.theme();
+        let (dim, small) = (theme.colors.text_secondary, theme.metrics.small_text_size);
+        let address = SharedString::from(page.address().to_string());
+        let copy = address.clone();
+        vec![
+            card()
+                .row(
+                    field_row(
+                        "sso-address",
+                        "Sign-in page",
+                        div().truncate().child(address),
+                    )
+                    .copied(self.address_copied.is(&()))
+                    .action(icon(IconName::Copy))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        clipboard::copy_text(&copy, cx);
+                        this.address_copied
+                            .set((), cx, |this| &mut this.address_copied);
+                    })),
+                )
+                .into_any_element(),
+            div()
+                .text_size(small)
+                .text_color(dim)
+                .text_center()
+                .child("If the page didn’t open, open it here or copy its address into a browser on this computer.")
+                .into_any_element(),
+        ]
     }
 
     fn render_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -741,6 +869,20 @@ impl AccountMenu for SignIn {
     }
 }
 
+/// What to say of a sign-in that failed, `in_browser` or before it went on
+/// there.
+fn describe(error: &Error, in_browser: bool) -> &'static str {
+    match error {
+        // rbw gave up waiting, or the page sent the person back without
+        // signing them in.
+        Error::Other(_) | Error::Timeout if in_browser => {
+            log::warn!("signing in in the browser: {error}");
+            "Signing in wasn't finished in the browser. Try again."
+        }
+        error => backend::describe(error),
+    }
+}
+
 /// The server of a choice of [`SERVERS`], with the address typed for a
 /// self-hosted one; `None` for an address that is no address, or that
 /// isn't a web address.
@@ -803,7 +945,10 @@ fn valid_email(email: &str) -> bool {
 impl Render for SignIn {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (title, subtitle) = self.render_title(cx);
-        let fields = self.render_fields(window, cx);
+        let fields = match self.browser.clone() {
+            Some(page) => self.render_browser(page, cx),
+            None => self.render_fields(window, cx),
+        };
         let theme = cx.theme();
         let dim = theme.colors.text_secondary;
         let action = match self.step {
@@ -814,33 +959,49 @@ impl Render for SignIn {
         };
         // Equal halves, like an alert's buttons; alone, the action fills the
         // row.
-        let buttons = div()
-            .mt(px(4.))
-            .flex()
-            .gap(px(8.))
-            .when(self.can_go_back(), |d| {
-                d.child(
+        let buttons = div().mt(px(4.)).flex().gap(px(8.));
+        let buttons = if let Some(page) = &self.browser {
+            let address = page.address().to_string();
+            buttons
+                .child(div().flex_1().child(
+                    button("cancel").label("Cancel").wide().on_click(
+                        cx.listener(|this, _, window, cx| this.cancel_browser(window, cx)),
+                    ),
+                ))
+                .child(
                     div().flex_1().child(
-                        button("back")
-                            .label("Back")
+                        button("open-page")
+                            .label("Open Page")
                             .wide()
-                            .disabled(self.busy)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.back(&Back, window, cx)),
-                            ),
+                            .on_click(move |_, _, cx| cx.open_url(&address)),
                     ),
                 )
-            })
-            .child(
-                div().flex_1().child(
-                    button("next")
-                        .label(action)
-                        .style(ButtonStyle::Primary)
-                        .wide()
-                        .busy(self.busy)
-                        .on_click(cx.listener(|this, _, window, cx| this.next(window, cx))),
-                ),
-            );
+        } else {
+            buttons
+                .when(self.can_go_back(), |d| {
+                    d.child(
+                        div().flex_1().child(
+                            button("back")
+                                .label("Back")
+                                .wide()
+                                .disabled(self.busy)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.back(&Back, window, cx)),
+                                ),
+                        ),
+                    )
+                })
+                .child(
+                    div().flex_1().child(
+                        button("next")
+                            .label(action)
+                            .style(ButtonStyle::Primary)
+                            .wide()
+                            .busy(self.busy)
+                            .on_click(cx.listener(|this, _, window, cx| this.next(window, cx))),
+                    ),
+                )
+        };
         let slide = if self.went_back { px(-14.) } else { px(14.) };
         let step = motion::enter(
             ("sign-in-step", self.generation),
@@ -888,6 +1049,10 @@ impl Render for SignIn {
         let content = div()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::back))
+            // No field has the keyboard while the browser does its part.
+            .when(self.browser.is_some(), |d| {
+                d.track_focus(&self.browser_focus)
+            })
             .w(px(320.))
             .h(px(340.))
             .flex()
@@ -926,6 +1091,17 @@ mod tests {
         for nothing in ["", "https://", "vault example.com"] {
             assert_eq!(hosted(nothing), None, "{nothing}");
         }
+    }
+
+    #[test]
+    fn an_unfinished_browser_sign_in_says_so() {
+        let failed = Error::Other("the SSO login didn't finish".into());
+        for error in [&failed, &Error::Timeout] {
+            assert!(describe(error, true).contains("in the browser"));
+            assert_eq!(describe(error, false), backend::describe(error));
+        }
+        let offline = Error::Offline;
+        assert_eq!(describe(&offline, true), backend::describe(&offline));
     }
 
     #[test]

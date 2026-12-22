@@ -32,8 +32,9 @@ installed, Settings says so next to it and the main window once
 them); `panel` opens the menu bar panel alone, as a click on the item
 would, and `settings` the Settings window over the main one. The demo's
 master password is `demo` and its codes `123456`; an email with `+device@`
-asks for a new device code and one with `+apikey@` for the API key
-`user.d3m0` / `demo-secret`; a self-hosted address with `.invalid` in it has
+asks for a new device code, one with `+apikey@` for the API key
+`user.d3m0` / `demo-secret`, and one with `+sso@` goes on in a browser for
+20 seconds; a self-hosted address with `.invalid` in it has
 no Bitwarden server. The Bank login and the Visa card ask for the master
 password again. The demo runs beside a copy of the app that is already
 running, which an ordinary launch would bring forward instead.
@@ -139,7 +140,10 @@ clicks: add an account on a self-hosted server, open, copy (pasted back
 into the search to check the clipboard), create, edit (the name, then
 notes on two lines, another website and a custom field), favourite, move,
 delete, a protected item, a copied password cleared by locking, lock,
-unlock, a second account, switch, the menu
+unlock, a second account, switch, an SSO login up to its page (its
+address, copying it, and canceling, then closing the window, each of which
+ends that `rbw login` and frees its port; finishing one takes an identity
+provider), the menu
 bar panel from the stand-in tray (a generated password, a login found by
 its search, the same login among the items used last, lock), closing the
 last window and opening it again from the tray, the lock timeout, the SSH
@@ -149,7 +153,8 @@ Quit from the tray. Each step is
 checked with the `rbw` command line in the same `HOME`, or the clipboard
 with `xclip`, and screenshotted to `target/shots/e2e/NN-step.png`. A stand-in `systemctl` first on `PATH`
 records what rbw asks of systemd and refuses `start`, so nothing of this
-machine's user services changes; rbw then starts its agent itself. Run it
+machine's user services changes; rbw then starts its agent itself. A
+stand-in `xdg-open` notes the SSO page instead of opening it. Run it
 after any change to how the app calls the backend.
 
 ## Size and start-up

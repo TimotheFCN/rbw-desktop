@@ -48,6 +48,10 @@ find a password, copy it and save a new one without reading anything.
 * Adding an account: choose bitwarden.com, bitwarden.eu or a self-hosted
   server, then email, master password, and a two-step or new-device code
   when the server asks for one.
+* An account that signs in through its organization's page (single sign-on,
+  set up with the command line) goes on in the browser: the app says so and
+  shows the page's address, to open or copy when no browser opened. Cancel
+  goes back to the password.
 * Several accounts side by side, each locked or unlocked on its own. Switch
   from the bottom of the sidebar. Sign out removes the account from this
   computer.

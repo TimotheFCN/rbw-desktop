@@ -49,6 +49,7 @@ locking and signing in:
   email-code     a two-step code by email, sent
   new-device     the new device code step
   api-key        the server asks for the account's API key
+  sso            an organization's sign-in going on in a browser
   signed-out     signing in to an account that is signed out
   login-ended    one that the server signed out
   no-rbw         rbw isn't installed
@@ -158,7 +159,7 @@ panel | panel-search | panel-copied | panel-generator | panel-passphrase) state_
 panel-locked) state_demo=panel ;;
 panel-touch-id) state_demo=touch-id,panel ;;
 panel-signed-out) state_demo=first-run,panel ;;
-first-run | self-hosted | password | sign-in-wrong | two-step | email-code | new-device | api-key)
+first-run | self-hosted | password | sign-in-wrong | two-step | email-code | new-device | api-key | sso)
 	state_demo=first-run
 	;;
 offline) state_demo=first-run,offline ;;
@@ -317,10 +318,12 @@ act() {
 		xdotool type --delay 40 alex@example.org && xdotool key Return sleep 0.4
 		xdotool type --delay 40 demo && xdotool key Return sleep 0.4
 		;;
-	new-device | api-key)
-		# The demo asks for a device code or an API key by the email.
+	new-device | api-key | sso)
+		# The demo asks for a device code or an API key, or goes on in a
+		# browser, by the email.
 		local tag=device
 		[[ $state == api-key ]] && tag=apikey
+		[[ $state == sso ]] && tag=sso
 		xdotool type --delay 40 "alex+$tag@example.org" && xdotool key Return sleep 0.4
 		xdotool type --delay 40 demo && xdotool key Return
 		;;
