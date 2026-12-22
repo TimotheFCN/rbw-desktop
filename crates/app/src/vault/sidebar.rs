@@ -244,7 +244,11 @@ impl VaultView {
         }
 
         let name = accounts::name(&self.account);
-        let shown = accounts::short_name(&self.account, &self.accounts);
+        let shown = if accounts::signing_out(&self.account.id, cx) {
+            "Signing out…".to_string()
+        } else {
+            accounts::short_name(&self.account, &self.accounts)
+        };
         let theme = cx.theme();
         let (hover, pressed, dim, separator) = (
             theme.colors.hover,

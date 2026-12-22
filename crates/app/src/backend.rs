@@ -198,7 +198,7 @@ impl<T> From<Result<T>> for Load<T> {
 pub fn describe(error: &Error) -> &'static str {
     if matches!(
         error,
-        Error::InvalidItem(_) | Error::Server(_) | Error::Other(_)
+        Error::InvalidItem(_) | Error::Server(_) | Error::VaultNotDeleted(_) | Error::Other(_)
     ) {
         log_once(error);
     }
@@ -219,6 +219,9 @@ pub fn describe(error: &Error) -> &'static str {
         Error::ReadOnly => "This item can't be changed.",
         Error::InvalidItem(_) => "Some details of the item aren't valid.",
         Error::Server(_) => "The server refused the request.",
+        Error::VaultNotDeleted(_) => {
+            "Signed out, but part of the vault couldn't be deleted from this computer."
+        }
         Error::PasswordRequired | Error::RepromptRequired => {
             "This needs your master password again."
         }
@@ -260,6 +263,7 @@ mod tests {
             Error::Timeout,
             Error::RbwNotFound,
             Error::NotFound,
+            Error::VaultNotDeleted(String::new()),
             Error::Conflict,
             Error::SavedNotSynced,
             Error::ReadOnly,

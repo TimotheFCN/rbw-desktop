@@ -438,7 +438,7 @@ pub struct VaultView {
     /// The list's share while its divider is dragged, until it is saved.
     dragged_share: Option<f32>,
     save_share_task: Task<()>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<Request> for VaultView {}
@@ -529,6 +529,8 @@ impl VaultView {
             save_share_task: Task::ready(()),
             _subscriptions: [
                 cx.observe(&Icons::global(cx), |_, _, cx| cx.notify()),
+                // Such as that the account is being signed out of.
+                cx.observe(&Accounts::global(cx), |_, _, cx| cx.notify()),
                 // The preferences are saved whenever the window moves: only
                 // the order and the list's share change what shows here.
                 cx.observe(&Prefs::global(cx), |this, prefs, cx| {
@@ -1081,6 +1083,10 @@ impl VaultView {
     }
 
     fn run_sync(&mut self, quietly: bool, cx: &mut Context<Self>) {
+        // It would start again the agent that signing out stops.
+        if crate::accounts::signing_out(&self.account.id, cx) {
+            return;
+        }
         self.syncing = true;
         self.sync_quietly = quietly;
         cx.notify();
@@ -1095,6 +1101,8 @@ impl VaultView {
                 this.syncing = false;
                 match result {
                     Ok(()) => {}
+                    // Signing out ended it.
+                    Err(_) if crate::accounts::signing_out(&this.account.id, cx) => {}
                     Err(error) if this.sync_quietly => log::warn!("syncing again: {error}"),
                     Err(error) => this.show_error(&error, cx),
                 }

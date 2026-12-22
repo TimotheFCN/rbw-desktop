@@ -8,15 +8,13 @@ use gpui::{
     AnyElement, App, Context, ElementId, Entity, IntoElement, ParentElement as _, Render,
     Styled as _, Subscription, Window, div, px, relative,
 };
-use rbw_desktop_core::{Account, LockState, Server};
+use rbw_desktop_core::{Account, LockState};
 use rbw_desktop_ui::{
     ActiveTheme as _, ButtonStyle, IconName, avatar, button, card, icon, setting_row, switch,
 };
 
 use super::store::Store;
 use crate::accounts::{self, Accounts};
-use crate::alerts;
-use crate::backend;
 use crate::sync_trouble::SyncTrouble;
 use crate::window;
 
@@ -48,7 +46,7 @@ impl AccountsPage {
         };
         let id = account.id.profile().to_string();
         let signed_out = account.state == LockState::SignedOut;
-        let (shown, removed) = (account.id.clone(), account.clone());
+        let (shown, left) = (account.id.clone(), account.clone());
         let header = div()
             .flex()
             .items_center()
@@ -68,7 +66,10 @@ impl AccountsPage {
                             .truncate()
                             .text_size(small)
                             .text_color(dim)
-                            .child(format!("{} · {state}", server_name(&account.server))),
+                            .child(format!(
+                                "{} · {state}",
+                                accounts::server_name(&account.server)
+                            )),
                     ),
             )
             .children(signed_out.then(|| {
@@ -84,16 +85,19 @@ impl AccountsPage {
                     })
             }))
             .child(
-                button(ElementId::Name(format!("sign-out-{id}").into()))
-                    .label("Sign Out…")
-                    .size(px(26.))
-                    .disabled(accounts::signing_out(&account.id, cx))
-                    .accessibility_label(format!("Sign out of {name}"))
-                    .on_click(move |_, window, cx| {
-                        accounts::sign_out(&removed, window, cx, |error, window, cx| {
-                            alerts::toast(backend::describe(&error), window, cx);
-                        });
-                    }),
+                if signed_out {
+                    button(ElementId::Name(format!("remove-{id}").into()))
+                        .label("Remove…")
+                        .accessibility_label(format!("Remove {name}"))
+                        .on_click(move |_, window, cx| accounts::remove(&left, window, cx))
+                } else {
+                    button(ElementId::Name(format!("sign-out-{id}").into()))
+                        .label("Sign Out…")
+                        .accessibility_label(format!("Sign out of {name}"))
+                        .on_click(move |_, window, cx| accounts::sign_out(&left, window, cx))
+                }
+                .size(px(26.))
+                .busy(accounts::signing_out(&account.id, cx)),
             );
         let touch_id = self
             .store
@@ -147,18 +151,6 @@ impl AccountsPage {
     }
 }
 
-/// How people know the server: its host name.
-fn server_name(server: &Server) -> String {
-    match server {
-        Server::BitwardenCom => "bitwarden.com".to_string(),
-        Server::BitwardenEu => "bitwarden.eu".to_string(),
-        Server::SelfHosted(url) => {
-            let rest = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest);
-            rest.split('/').next().unwrap_or(rest).to_string()
-        }
-    }
-}
-
 fn add_account(cx: &mut App) {
     window::with_main_window(cx, |main, window, cx| main.add_account(window, cx));
 }
@@ -179,23 +171,5 @@ impl Render for AccountsPage {
                     .on_click(|_, _, cx| add_account(cx)),
             ),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn servers_by_their_host() {
-        assert_eq!(server_name(&Server::BitwardenEu), "bitwarden.eu");
-        assert_eq!(
-            server_name(&Server::SelfHosted("https://vault.example.com/".into())),
-            "vault.example.com"
-        );
-        assert_eq!(
-            server_name(&Server::SelfHosted("http://127.0.0.1:8080".into())),
-            "127.0.0.1:8080"
-        );
     }
 }

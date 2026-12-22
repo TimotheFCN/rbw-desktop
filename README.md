@@ -158,8 +158,9 @@ lock each other's vault, and Fastwarden tells you when it finds another
   preferences, the ids of the items you used last and the icons in its own
   folders: `~/.config/rbwdesktop` and `~/.cache/rbwdesktop` on Linux,
   `io.github.timothefcn.RbwDesktop` under `~/Library/Application Support`
-  and `~/Library/Caches` on macOS. Signing out of an account removes it
-  from the computer.
+  and `~/Library/Caches` on macOS. Signing out of an account removes its
+  vault, those icons and those ids from the computer, and keeps the
+  account's settings; Remove… then deletes these too.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 

@@ -147,7 +147,10 @@ provider), the menu
 bar panel from the stand-in tray (a generated password, a login found by
 its search, the same login among the items used last, lock), closing the
 last window and opening it again from the tray, the lock timeout, the SSH
-agent set up and removed with the vault staying unlocked, sign out, the
+agent set up and removed with the vault staying unlocked, sign out, which
+keeps the account, its settings and its SSH agent (without keys to offer),
+signing in to it again by adding it, removing it, which one signed in to
+while the question waits isn't, the
 server gone while the vault turns three days old, then back, and
 Quit from the tray. Each step is
 checked with the `rbw` command line in the same `HOME`, or the clipboard
@@ -432,15 +435,19 @@ state calls for; on a change the old screen fades out, then the new one
 in (`motion::screen_leave`, `motion::screen_replace`), so the two are never
 seen at once. Screens don't poll: the window passes them the
 account's latest state (`set_account`). A screen asks the window for things
-by emitting a `Request` (show an account, add one, sign out).
-`window::with_main_window` reaches it from another window, such as
-Settings' Add Account, opening it first if it is closed.
+by emitting a `Request` (show an account, add one, sign out of one or
+remove it). Signing out leaves the window on that account, at its sign-in;
+once it is removed, the next one shows: an unlocked one if there is one,
+else one signed in to. `window::with_main_window` reaches the window from
+another, such as Settings' Add Account, opening it first if it is closed.
 
 **Alerts and toasts.** Each window view keeps the `Entity<Alerts>` that
 `alerts::Alerts::new(window, cx)` makes and draws it as its last child.
 `alerts::confirm(Confirmation { … }, window, cx, |window, cx| …)` asks
 before something that can't be undone and `alerts::toast` says something
-happened, from any view in the window. An alert's default button has the
+happened, from any view in the window. `alerts::confirm_while` takes the
+question away once the accounts change so that it no longer makes sense,
+as Remove… does when the account is signed in to. An alert's default button has the
 keyboard and takes Return: Cancel when confirming removes something.
 
 **Settings** (`settings/`) is its own window, opened with `secondary-,`, the

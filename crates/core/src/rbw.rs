@@ -6,6 +6,7 @@ mod command_line;
 mod icons;
 mod json;
 mod process;
+mod vault_file;
 
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -254,6 +255,26 @@ impl RbwBackend {
         }
     }
 
+    /// Runs rbw's `purge` for the account, and forgets what the app itself
+    /// remembers of its vault: before, as the app may quit while rbw purges,
+    /// and after, for what came meanwhile. If rbw then fails to, only those
+    /// memories are lost.
+    fn purge(&self, account: &AccountId, args: &[&str]) -> Result<()> {
+        self.forget_use(account);
+        self.run(account, args, Wait::Local)?;
+        self.forget_use(account);
+        Ok(())
+    }
+
+    /// Forgets the account's icons and the items used last. They matter
+    /// less than the login, so failing to doesn't fail the sign-out.
+    fn forget_use(&self, account: &AccountId) {
+        let _ = self.icons.forget(account);
+        let _ = self.change_recent(|recent| {
+            recent.remove(account.profile());
+        });
+    }
+
     fn change_recent(&self, change: impl FnOnce(&mut HashMap<String, Vec<String>>)) -> Result<()> {
         let _held = self
             .recent_lock
@@ -343,6 +364,13 @@ struct ConfigJson {
     ssh_confirm: bool,
     #[serde(default)]
     touch_id_ssh: bool,
+}
+
+/// What names the file of an account's vault.
+#[derive(serde::Deserialize)]
+struct VaultConfigJson {
+    email: Option<String>,
+    base_url: Option<String>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -747,15 +775,23 @@ impl Backend for RbwBackend {
         }
     }
 
+    fn sign_out(&self, account: &AccountId) -> Result<()> {
+        // which file it is, while the account is as it was
+        let config: VaultConfigJson = self.json(account, &["config", "show"], None, Wait::Local)?;
+        self.purge(account, &["purge"])?;
+        let Some(email) = config.email else {
+            return Ok(());
+        };
+        vault_file::remove_unfinished(&vault_file::vault_file(
+            account,
+            config.base_url.as_deref(),
+            &email,
+        )?)
+    }
+
     fn remove_account(&self, account: &AccountId) -> Result<()> {
-        self.run(account, &["purge", "--all"], Wait::Local)?;
-        // neither matters once the account has gone, so failing to forget
-        // them doesn't fail the removal
-        let _ = self.icons.forget(account);
-        let _ = self.change_recent(|recent| {
-            recent.remove(account.profile());
-        });
-        Ok(())
+        // it deletes the folder the vault was in too
+        self.purge(account, &["purge", "--all"])
     }
 
     fn unlock(&self, account: &AccountId, password: &Secret) -> Result<()> {
@@ -912,6 +948,7 @@ impl Backend for RbwBackend {
     }
 
     fn website_icon(&self, account: &AccountId, item: &ItemSummary) -> Result<Option<WebsiteIcon>> {
+        let since = self.icons.now();
         if !self.website_icons_on()? {
             return Ok(None);
         }
@@ -930,7 +967,7 @@ impl Backend for RbwBackend {
             Err(failure) if failure.error == Error::NotFound => None,
             Err(failure) => return Err(failure.error),
         };
-        self.icons.put(account, &host, icon.as_ref());
+        self.icons.put(account, &host, icon.as_ref(), since);
         Ok(icon)
     }
 
@@ -1118,6 +1155,10 @@ impl Backend for RbwBackend {
         })
     }
 
+    fn ssh_service(&self, account: &AccountId) -> Result<SshService> {
+        Ok(self.ssh_service_status(account)?.service)
+    }
+
     fn install_ssh_agent(&self, account: &AccountId) -> Result<SshAgentStatus> {
         if self.rbw.is_transient() {
             return Err(Error::AppNotInstalled);
@@ -1193,6 +1234,124 @@ impl Backend for RbwBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A backend whose files are in `dir` and whose rbw is a shell script.
+    fn scripted(dir: &Path, script: &str) -> RbwBackend {
+        private_dir(dir).unwrap();
+        let rbw = dir.join("rbw");
+        // written by another process: a test that starts one meanwhile
+        // would hold the file open for writing, and it couldn't be run
+        let written = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$1" >"$0" && chmod 700 "$0""#])
+            .arg(&rbw)
+            .arg(format!(
+                "#!/bin/sh\nset -e\ncd '{}'\n{script}",
+                dir.display()
+            ))
+            .status()
+            .unwrap();
+        assert!(written.success());
+        RbwBackend {
+            rbw: Rbw::at(rbw),
+            home: dir.to_path_buf(),
+            command_line: None,
+            preferences: dir.join("preferences.json"),
+            recent: dir.join("recent.json"),
+            recent_lock: Mutex::new(()),
+            preferences_lock: Mutex::new(()),
+            website_icons: AtomicU8::new(ICONS_ON),
+            icons: IconCache::new(dir.join("icons")),
+        }
+    }
+
+    #[test]
+    fn signing_out_forgets_the_use_of_the_account_before_and_after() {
+        let dir = std::env::temp_dir().join(format!("rbw-desktop-forget-{}", std::process::id()));
+        // rbw says what is there while it purges, and more comes meanwhile
+        let backend = scripted(
+            &dir,
+            r#"case "$1" in
+            config) echo '{"email": null, "base_url": null}' ;;
+            purge)
+                cat recent.json >seen
+                ls icons >>seen
+                cp used.json recent.json
+                mkdir -p icons/default
+                : >icons/default/example.com.miss
+                if [ -e fails ]; then exit 1; fi
+                ;;
+            esac"#,
+        );
+        let (id, other) = (AccountId::default(), AccountId::new("work"));
+        let item = ItemId("1".into());
+        let use_both = || {
+            for account in [&id, &other] {
+                backend.item_used(account, &item).unwrap();
+                backend
+                    .icons
+                    .put(account, "example.com", None, backend.icons.now());
+            }
+        };
+        type Leave = fn(&RbwBackend, &AccountId) -> Result<()>;
+        let leave: [Leave; 2] = [RbwBackend::sign_out, RbwBackend::remove_account];
+        for leave in leave {
+            use_both();
+            std::fs::copy(dir.join("recent.json"), dir.join("used.json")).unwrap();
+            leave(&backend, &id).unwrap();
+            let seen = std::fs::read_to_string(dir.join("seen")).unwrap();
+            assert!(seen.contains("work") && !seen.contains("\"\""), "{seen}");
+            assert!(!seen.contains("default"), "{seen}");
+            assert_eq!(backend.recent_items(&id).unwrap(), vec![]);
+            assert_eq!(backend.icons.get(&id, "example.com"), None);
+            // the other account's stay
+            assert_eq!(backend.recent_items(&other).unwrap(), vec![item.clone()]);
+            assert_eq!(backend.icons.get(&other, "example.com"), Some(None));
+        }
+        std::fs::write(dir.join("fails"), "").unwrap();
+        assert!(backend.sign_out(&id).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_icon_that_comes_after_the_sign_out_is_not_kept() {
+        let dir = std::env::temp_dir().join(format!("rbw-desktop-late-{}", std::process::id()));
+        let backend = scripted(
+            &dir,
+            r#"case "$1" in
+            config) echo '{"email": null, "base_url": null}' ;;
+            icon)
+                : >asked
+                while ! [ -e answer ]; do sleep 0.02; done
+                printf '\211PNG\r\n\032\n\0\0\0\015IHDR\0\0\0\020\0\0\0\020'
+                ;;
+            esac"#,
+        );
+        let id = AccountId::default();
+        let fake = crate::FakeBackend::new();
+        let account = fake.accounts().unwrap().remove(0).id;
+        fake.unlock(&account, &crate::FakeBackend::PASSWORD.into())
+            .unwrap();
+        let item = fake
+            .items(&account)
+            .unwrap()
+            .into_iter()
+            .find(|item| icon::icon_host(item).is_some())
+            .unwrap();
+        std::thread::scope(|scope| {
+            let loading = scope.spawn(|| backend.website_icon(&id, &item));
+            while !dir.join("asked").exists() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            backend.sign_out(&id).unwrap();
+            std::fs::write(dir.join("answer"), "").unwrap();
+            assert!(loading.join().unwrap().unwrap().is_some());
+        });
+        assert!(!dir.join("icons").join("default").exists());
+        // one asked for from then on is kept
+        assert!(backend.website_icon(&id, &item).unwrap().is_some());
+        assert!(dir.join("icons").join("default").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_folders_are_named_after_the_app_id() {

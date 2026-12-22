@@ -10,15 +10,26 @@
 * The sign-in of an account whose login the server ended says so.
 * Signing in through an organization's page (SSO) shows the page's address,
   to open or copy when no browser opens, and can be canceled.
+* A signed-out account can be removed from this computer, with its settings
+  and its SSH agent, from Settings, Accounts or the account menu.
 
 ### Changed
 
+* Sign Out keeps the account in the list, with its settings, and only
+  removes its vault. It used to delete everything, also what only the
+  command line can set, such as an organization's sign-in (SSO).
 * Bundles rbw-ng 1.22.1. With the command line tool turned on, a name that
   matches both an entry of yours and one shared through an organization now
   fails as ambiguous, where `rbw` could pick the shared one.
 
 ### Fixed
 
+* In dark mode, icons in menus, such as the plus and the checkmark of the
+  account menu, are no longer black, nor is the account menu's text dimmed
+  on the sign-in and lock screens.
+* Signing out no longer leaves on this computer a website's icon that was
+  still being fetched or, when the app quits right after, the icons and the
+  ids of the items used last.
 * One item in the encryption format of very old accounts no longer keeps
   the whole vault from loading. That item is left out of the list.
 * The SSH agent signs with ECDSA keys, and no longer offers security keys

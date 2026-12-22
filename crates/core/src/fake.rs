@@ -30,6 +30,7 @@ pub enum Operation {
     SignIn,
     RegisterDevice,
     SendEmailCode,
+    SignOut,
     RemoveAccount,
     Unlock,
     UnlockWithTouchId,
@@ -55,6 +56,7 @@ pub enum Operation {
     Preferences,
     SetPreferences,
     SshAgent,
+    SshService,
     InstallSshAgent,
     UninstallSshAgent,
     RbwVersion,
@@ -824,6 +826,19 @@ impl Backend for FakeBackend {
         Ok(())
     }
 
+    fn sign_out(&self, account: &AccountId) -> Result<()> {
+        let mut state = self.call(Operation::SignOut)?;
+        let account = state.account_mut(account)?;
+        account.lock();
+        account.state = LockState::SignedOut;
+        account.touch_id_ready = false;
+        account.last_sync = None;
+        account.sync_error = None;
+        account.recent.clear();
+        account.icons.clear();
+        Ok(())
+    }
+
     fn remove_account(&self, account: &AccountId) -> Result<()> {
         let mut state = self.call(Operation::RemoveAccount)?;
         state.account_mut(account)?;
@@ -1115,6 +1130,11 @@ impl Backend for FakeBackend {
     fn ssh_agent(&self, account: &AccountId) -> Result<SshAgentStatus> {
         let mut state = self.call(Operation::SshAgent)?;
         state.ssh_status(account)
+    }
+
+    fn ssh_service(&self, account: &AccountId) -> Result<SshService> {
+        let mut state = self.call(Operation::SshService)?;
+        Ok(state.ssh_status(account)?.service)
     }
 
     fn install_ssh_agent(&self, account: &AccountId) -> Result<SshAgentStatus> {
@@ -1722,6 +1742,53 @@ mod tests {
         assert!(account.email.is_some());
         assert_eq!(fake.items(&id), Err(Error::NotSignedIn));
         fake.unlock(&id, &FakeBackend::PASSWORD.into()).unwrap_err();
+    }
+
+    #[test]
+    fn signing_out_keeps_the_account_and_removing_does_not() {
+        let fake = unlocked();
+        let id = personal();
+        let mut settings = fake.account_settings(&id).unwrap();
+        settings.lock_timeout = Duration::from_secs(60);
+        fake.set_account_settings(&id, &settings).unwrap();
+        fake.stop_syncing(&id, Duration::from_secs(60), Error::NotSignedIn);
+        let items = fake.items(&id).unwrap();
+        let before = fake.account(&id).unwrap();
+
+        fake.sign_out(&id).unwrap();
+        let after = fake.account(&id).unwrap();
+        assert_eq!(after.state, LockState::SignedOut);
+        assert_eq!((after.email, after.server), (before.email, before.server));
+        assert_eq!((after.last_sync, after.sync_error), (None, None));
+        assert!(!after.touch_id_ready);
+        assert_eq!(fake.account_settings(&id).unwrap(), settings);
+        assert_eq!(fake.recent_items(&id).unwrap(), vec![]);
+        assert_eq!(fake.items(&id), Err(Error::NotSignedIn));
+        // its SSH agent stays set up, with no keys to offer
+        let status = fake.ssh_agent(&id).unwrap();
+        assert_eq!((status.service, status.keys), (SshService::Installed, None));
+        // which it says even when the keys can't be asked for
+        fake.fail(Operation::SshAgent, Error::Timeout);
+        assert_eq!(fake.ssh_service(&id), Ok(SshService::Installed));
+        fake.succeed(Operation::SshAgent);
+
+        let code = LoginCode::TwoStep {
+            method: TwoStepMethod::Authenticator,
+            code: FakeBackend::CODE.into(),
+        };
+        let password = Secret::from(FakeBackend::PASSWORD);
+        fake.sign_in(&id, &password, Some(&code), &SignInWatch::default())
+            .unwrap();
+        assert_eq!(fake.items(&id).unwrap().len(), items.len());
+
+        fake.sign_out(&id).unwrap();
+        fake.remove_account(&id).unwrap();
+        assert_eq!(fake.account(&id), Err(Error::AccountNotFound));
+        let work = AccountId::new(demo::WORK);
+        assert_eq!(
+            fake.ssh_agent(&work).unwrap().service,
+            SshService::NotInstalled
+        );
     }
 
     #[test]

@@ -201,6 +201,49 @@ settings_page() {
 	x11_click 60 $((toolbar + $1 * 33 + 16))
 	sleep 0.5
 }
+# What the window shows, for the steps after something that takes the app a
+# while to notice, such as a vault locked by the command line: it asks only
+# every few seconds.
+#
+# Where the ring round the control with the keyboard begins, in pixels from
+# the window's top, or nothing without one: in the middle of the window,
+# where the sign-in and lock screens have their field, or so many points
+# off it. A screen that is still fading in has no ring of the full colour.
+ring() {
+	x11_geometry
+	import -window root -depth 8 -crop "1x${win_h}+$((win_x + win_w / 2 + ${1:-0} * scale))+$win_y" +repage txt:- |
+		awk -F'[,:]' '/#7[5-9A-C]B[1-9]F[4-9A-D]/ && !at { at = $2 } END { print at }'
+}
+# An alert is up, with the keyboard on Cancel, left of the middle. Its ring
+# goes once the pointer moves, as a step has it do: look before one.
+alert_waits() { [[ -z $(ring) && -n $(ring -60) ]]; }
+# A field of a sign-in or lock screen has the keyboard, and stays where it
+# is, elsewhere than the field at $1 before.
+field_waits() {
+	local at
+	at=$(ring)
+	[[ -n $at && $at != "${1:-}" ]] && sleep 0.3 && [[ $(ring) == "$at" ]]
+}
+# Something shows in a part of the sidebar's empty space, so many points
+# from the window's bottom, and it no longer moves.
+sidebar_shows() {
+	local part picture
+	x11_geometry
+	part="$((130 * scale))x$(($2 * scale))+$((win_x + (frame + 25) * scale))+$((win_y + win_h - (frame + $1) * scale))"
+	picture=$(import -window root -crop "$part" +repage -colorspace Gray -format '%[fx:standard_deviation>0.03] %#' info:)
+	[[ $picture == "1 "* ]] && sleep 0.3 &&
+		[[ $(import -window root -crop "$part" +repage -colorspace Gray -format '%[fx:standard_deviation>0.03] %#' info:) == "$picture" ]]
+}
+# The vault, by the account at the sidebar's bottom, then the menu over it.
+vault_waits() { sidebar_shows 40 28; }
+vault_menu() {
+	until_true vault_waits || true
+	account_menu
+	until_true "sidebar_shows 130 60" || true
+}
+unlocked() { query 'j["status"]' '' status --json | grep -qx unlocked; }
+signed_out() { query 'j["status"], j["lastSync"], j.get("syncError")' '' status --json | grep -qx 'unauthenticated None None'; }
+
 x11_tray
 RUST_BACKTRACE=1 x11_launch "$app"
 x11_window '^Vault$'
@@ -500,13 +543,92 @@ window=$main
 xdotool windowfocus --sync "$window"
 
 # Signing out of the account shown, the first: the account menu's last item.
-account_menu
+# It has settings that only the command line sets, and the SSH agent. All of
+# them stay, and so does the account, whose sign-in shows. Setting them
+# locks the vault.
+cli '' config set sso_id e2e-organization
+cli '' config set ui_url "$server/web"
+cli '' config set extra_headers.X-E2E kept
+cli '' ssh-agent install >/dev/null
+until_true field_waits || true
+type_text "$password"
+keys Return
+until_true unlocked || true
+# shellcheck disable=SC2034 # read by the check below
+kept=$(cli '' config show)
+vault_menu
 keys Up Return
-sleep 0.4
-step sign-out-asks
+asks=no
+until_true alert_waits && asks=yes
+step sign-out-asks "[[ $asks == yes ]] && unlocked"
+keys Tab Return
+until_true "signed_out && field_waits" || true
+sign_in_at=$(ring)
+step signed-out "signed_out && field_waits && [[ \$(query 'len(j)' '' profiles --json) == 2 ]]"
+check signed-out-keeps-settings "signed_out && [[ -n \$kept && \$(cli '' config show) == \"\$kept\" && \$kept == *e2e-organization* && \$kept == *X-E2E* ]]"
+check signed-out-keeps-ssh-agent "signed_out && [[ -e $units/rbw-agent.service ]]"
+# The agent as its service would run it: it has no keys to offer, and says
+# so rather than waiting for a password.
+"$(dirname "$rbw")/rbw-agent" --no-daemonize >/dev/null 2>&1 &
+offered() { SSH_AUTH_SOCK=$home/run/rbw/ssh-agent-socket timeout 5 ssh-add -l 2>&1; }
+until_true "[[ \$(offered) == *'refused operation'* ]]" || true
+check signed-out-offers-no-keys "signed_out && [[ \$(offered) == *'refused operation'* ]]"
+
+# Signing in again, by adding the account as if it were new, which leads to
+# the same sign-in. There is no organization's page to sign in at.
+cli '' config unset sso_id
+until_true field_waits || true
+keys shift+Tab Return
+until_true "[[ -z \$(ring) ]]" || true
+keys Up Up Return
+until_true "field_waits '$sign_in_at'" || true
+email_at=$(ring)
+keys shift+Tab Right Right
+until_true "field_waits '$email_at'" || true
+type_text "$server"
+keys Tab
+type_text "$first"
+keys Return
+until_true "[[ \$(ring) == '$sign_in_at' ]] && field_waits" || true
+step signed-out-found "signed_out && [[ -n '$sign_in_at' && \$(ring) == '$sign_in_at' && \$(query 'len(j)' '' profiles --json) == 2 ]]"
+again=no
+signed_out && again=yes
+type_text "$password"
+keys Return
+until_true "unlocked && vault_waits" || true
+step signed-in-again "[[ $again == yes ]] && unlocked && [[ \$(query 'len(j)' '' item list) -gt 0 ]]"
+check signed-in-again-with-settings "[[ $again == yes ]] && unlocked && [[ \$(cli '' config show) == *$server/web* && \$(cli '' config show) == *X-E2E* ]]"
+
+# Removing it, which takes signing out first: from the account menu of its
+# sign-in.
+sign_out_to_remove() {
+	vault_menu
+	keys Up Return
+	until_true alert_waits || true
+	keys Tab Return
+	until_true "signed_out && field_waits" || true
+	keys shift+Tab Return
+	until_true "[[ -z \$(ring) ]]" || true
+	keys Up Return
+	asks=no
+	until_true alert_waits && asks=yes
+}
+sign_out_to_remove
+step remove-asks "[[ $asks == yes ]] && signed_out && [[ -e $units/rbw-agent.service ]]"
+# Signed in to while the question waits, it isn't removed, whether the app
+# has noticed yet or not.
+cli '' login --password-stdin <<<"$password" >/dev/null
+keys Tab Return
+sleep 1
+keys Escape
+until_true vault_waits || true
+step remove-spares-signed-in "[[ $asks == yes ]] && unlocked && [[ \$(query 'len(j)' '' profiles --json) == 2 && -e $units/rbw-agent.service ]]"
+sign_out_to_remove
+check remove-asks-again "[[ $asks == yes ]] && signed_out"
 keys Tab Return
 until_true "[[ \$(query 'len(j)' '' profiles --json) == 1 ]]" || true
-step signed-out "[[ \$(query 'len(j)' '' profiles --json) == 1 ]]"
+until_true "! alert_waits" || true
+step removed "[[ \$(query 'len(j)' '' profiles --json) == 1 && ! -e $XDG_CONFIG_HOME/rbw && ! -e $units/rbw-agent.service ]]"
 
 # The server goes away, and the second account's vault is made to look three
 # days old. Half a minute later the app tries another sync by itself, then

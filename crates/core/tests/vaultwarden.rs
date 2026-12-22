@@ -5,9 +5,9 @@
 use std::time::{Duration, SystemTime};
 
 use rbw_desktop_core::{
-    Backend, Card, CharacterClasses, Characters, CustomField, Error, FieldValue, FolderId,
-    GeneratorOptions, Identity, ItemContent, ItemData, ItemKind, LockState, Login, LoginCode,
-    OtherRbw, Preferences, RbwBackend, Secret, Server, SignInWatch, SortOrder, SshKey,
+    AccountId, Backend, Card, CharacterClasses, Characters, CustomField, Error, FieldValue,
+    FolderId, GeneratorOptions, Identity, ItemContent, ItemData, ItemKind, LockState, Login,
+    LoginCode, OtherRbw, Preferences, RbwBackend, Secret, Server, SignInWatch, SortOrder, SshKey,
     TwoStepMethod, UriMatch, Website, WindowPlace,
 };
 
@@ -58,6 +58,19 @@ fn login(name: &str, password: &str) -> ItemData {
         }],
     });
     data
+}
+
+/// What `rbw` prints for the account, and whether it succeeded.
+fn rbw(account: &AccountId, args: &[&str]) -> (String, bool) {
+    let mut command = std::process::Command::new(env("RBW_DESKTOP_RBW"));
+    if !account.is_default() {
+        command.env("RBW_PROFILE", account.profile());
+    }
+    let output = command.args(args).output().unwrap();
+    (
+        String::from_utf8(output.stdout).unwrap(),
+        output.status.success(),
+    )
 }
 
 #[test]
@@ -462,7 +475,77 @@ fn against_vaultwarden() {
         LockState::Unlocked
     );
 
+    // signing out keeps the account with its settings, those only the
+    // command line sets too, and signing in again brings the vault back
+    let kept = [
+        ("sso_id", "example-organization"),
+        ("ui_url", "https://vault.example.com"),
+        ("extra_headers.X-Example", "example"),
+    ];
+    for (key, value) in kept {
+        assert!(rbw(&id, &["config", "set", key, value]).1, "{key}");
+    }
+    // some of them lock the vault
+    backend.unlock(&id, &password).unwrap();
+    let mut settings = backend.account_settings(&id).unwrap();
+    settings.lock_timeout = Duration::from_secs(300);
+    backend.set_account_settings(&id, &settings).unwrap();
+    let config = rbw(&id, &["config", "show"]);
+    let items = backend.items(&id).unwrap();
+    backend.item_used(&id, &items[0].id).unwrap();
+    // copies of the vault that an agent told to stop hadn't moved into
+    // place go too, but not those of another address
+    let folder = if id.is_default() {
+        "rbw".to_string()
+    } else {
+        format!("rbw-{}", id.profile())
+    };
+    let cache = directories::ProjectDirs::from("", "", &folder).unwrap();
+    let cache = cache.cache_dir();
+    let files = || -> Vec<String> {
+        let entries = std::fs::read_dir(cache).unwrap();
+        let mut names: Vec<_> = entries
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let vault = files()
+        .into_iter()
+        .find(|name| name.ends_with(&format!(":{email}.json")))
+        .unwrap();
+    let others = vault.replace(".json", ".example.json.4194304.0.tmp");
+    for left in [&format!("{vault}.4194304.0.tmp"), &others] {
+        std::fs::copy(cache.join(&vault), cache.join(left)).unwrap();
+    }
+    // a sync under way doesn't bring the login back
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| backend.sync(&id).ok());
+        }
+        backend.sign_out(&id).unwrap();
+    });
+    assert_eq!(files(), [others]);
+    let signed_out = backend.account(&id).unwrap();
+    assert_eq!(signed_out.state, LockState::SignedOut);
+    assert_eq!(signed_out.email.as_deref(), Some(email.as_str()));
+    assert_eq!(signed_out.server, server);
+    assert_eq!((signed_out.last_sync, signed_out.sync_error), (None, None));
+    assert_eq!(backend.items(&id), Err(Error::NotSignedIn));
+    assert_eq!(backend.recent_items(&id).unwrap(), vec![]);
+    assert_eq!(backend.account_settings(&id).unwrap(), settings);
+    assert_eq!(rbw(&id, &["config", "show"]), config);
+    // again, with nothing left to remove
+    backend.sign_out(&id).unwrap();
+    // there is no identity provider to sign in through
+    assert!(rbw(&id, &["config", "unset", "sso_id"]).1);
+    backend.sign_in(&id, &password, None, &watch).unwrap();
+    assert_eq!(backend.items(&id).unwrap().len(), items.len());
+    let config = rbw(&id, &["config", "show"]).0;
+    assert!(config.contains("vault.example.com") && config.contains("X-Example"));
+
     assert_eq!(backend.accounts().unwrap().len(), 3);
+    backend.sign_out(&other).unwrap();
     for account in [registering, other, id.clone()] {
         backend.remove_account(&account).unwrap();
     }

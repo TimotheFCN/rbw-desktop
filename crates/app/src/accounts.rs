@@ -10,7 +10,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Global, ParentElement as _,
     Task, Window,
 };
-use rbw_desktop_core::{Account, AccountId, Error, LockState};
+use rbw_desktop_core::{Account, AccountId, Backend, LockState, Result, Server, SshService};
 use rbw_desktop_ui::{
     Confirmation, IconName, Opening, Popover, avatar, menu_item, menu_separator, popover,
 };
@@ -121,7 +121,8 @@ impl Accounts {
     }
 
     /// The account the windows show: the one chosen last if it still
-    /// exists, else the first unlocked one, else the first.
+    /// exists, else the first unlocked one, else the first signed in to,
+    /// else the first.
     pub fn current(&self) -> Option<&Account> {
         current(self.list(), self.chosen.as_ref())
     }
@@ -178,7 +179,16 @@ impl Accounts {
         }
     }
 
-    fn settle(&mut self, accounts: Vec<Account>, cx: &mut Context<Self>) {
+    fn settle(&mut self, mut accounts: Vec<Account>, cx: &mut Context<Self>) {
+        // One being signed out of stays as it was until that is done: rbw
+        // locks it first, and its lock screen would flash by.
+        for account in &mut accounts {
+            if signing_out(&account.id, cx)
+                && let Some(before) = self.get(&account.id)
+            {
+                *account = before.clone();
+            }
+        }
         if self.list.ready() == Some(&accounts) {
             return;
         }
@@ -225,7 +235,7 @@ fn any_window_shows(cx: &mut App) -> bool {
 }
 
 /// The account the windows show: `chosen` if it is listed, else the first
-/// unlocked one, else the first.
+/// unlocked one, else the first signed in to, else the first.
 fn current<'a>(accounts: &'a [Account], chosen: Option<&AccountId>) -> Option<&'a Account> {
     chosen
         .and_then(|id| accounts.iter().find(|account| account.id == *id))
@@ -233,6 +243,11 @@ fn current<'a>(accounts: &'a [Account], chosen: Option<&AccountId>) -> Option<&'
             accounts
                 .iter()
                 .find(|account| account.state == LockState::Unlocked)
+        })
+        .or_else(|| {
+            accounts
+                .iter()
+                .find(|account| account.state != LockState::SignedOut)
         })
         .or_else(|| accounts.first())
 }
@@ -247,57 +262,162 @@ pub fn refresh_if_idle(cx: &mut App) {
     Accounts::global(cx).update(cx, |accounts, cx| accounts.refresh_if_idle(cx));
 }
 
-/// The accounts being signed out of, so that asking twice signs out once.
+/// The accounts being signed out of or removed, so that asking twice does
+/// it once.
 #[derive(Default)]
 struct SigningOut(std::collections::HashSet<AccountId>);
 
 impl Global for SigningOut {}
 
-/// Asks, then signs out of the account and removes it from this computer.
-/// `failed` hears of a failure, to say so in the window that asked.
-pub fn sign_out(
-    account: &Account,
-    window: &mut Window,
-    cx: &mut App,
-    failed: impl FnOnce(Error, &mut Window, &mut App) + 'static,
-) {
+/// Marks the account as being signed out of or removed, unless it is
+/// already.
+fn begin(id: &AccountId, cx: &mut App) -> bool {
+    let begun = cx.default_global::<SigningOut>().0.insert(id.clone());
+    if begun {
+        // what shows the account says so
+        Accounts::global(cx).update(cx, |_, cx| cx.notify());
+    }
+    begun
+}
+
+fn end(id: &AccountId, cx: &mut App) {
+    cx.default_global::<SigningOut>().0.remove(id);
+    Accounts::global(cx).update(cx, |_, cx| cx.notify());
+}
+
+/// Asks, then signs out of the account, which stays in the list with its
+/// settings.
+pub fn sign_out(account: &Account, window: &mut Window, cx: &mut App) {
+    if signing_out(&account.id, cx) {
+        return;
+    }
     let confirmation = Confirmation {
         title: format!("Sign out of {}?", name(account)).into(),
         message: "Its vault is removed from this computer, for the rbw command line too. \
-                  You can sign in again at any time."
+                  The account and its settings stay, for when you sign in again."
             .into(),
         confirm: "Sign Out".into(),
         destructive: true,
     };
     let id = account.id.clone();
-    if cx.default_global::<SigningOut>().0.contains(&id) {
-        return;
-    }
     alerts::confirm(confirmation, window, cx, move |window, cx| {
-        if !cx.default_global::<SigningOut>().0.insert(id.clone()) {
-            return;
-        }
-        let removing = id.clone();
-        let removed = backend::call(cx, move |backend| backend.remove_account(&removing));
-        // The window that asked hears of a failure if it is still open.
-        let asked = window.window_handle();
-        cx.spawn(async move |cx| {
-            let result = removed.await;
-            cx.update(|cx| {
-                cx.default_global::<SigningOut>().0.remove(&id);
-                if let Err(error) = result {
-                    asked
-                        .update(cx, |_, window, cx| failed(error, window, cx))
-                        .ok();
-                }
-                refresh(cx);
-            });
-        })
-        .detach();
+        run(id, window, cx, |backend, id| {
+            backend.sign_out(id).map(|()| None)
+        });
     });
 }
 
-/// Whether the account is being signed out of.
+/// Asks, then removes the account, which is signed out, from this computer,
+/// with its settings and the SSH agent set up for it. The question says
+/// whether there is one, so it comes once the backend knows, and goes if
+/// the account is signed in to meanwhile.
+pub fn remove(account: &Account, window: &mut Window, cx: &mut App) {
+    let id = account.id.clone();
+    if !begin(&id, cx) {
+        return;
+    }
+    let name = distinct_name(account, Accounts::global(cx).read(cx).list());
+    let asked = id.clone();
+    let service = backend::call(cx, move |backend| backend.ssh_service(&asked));
+    let window = window.window_handle();
+    cx.spawn(async move |cx| {
+        let service = service.await.ok();
+        cx.update(|cx| {
+            end(&id, cx);
+            window
+                .update(cx, |_, window, cx| {
+                    let shown = id.clone();
+                    let signed_out = move |cx: &App| {
+                        Accounts::global(cx)
+                            .read(cx)
+                            .get(&shown)
+                            .is_some_and(|account| account.state == LockState::SignedOut)
+                    };
+                    let confirmation = removal(&name, service.as_ref());
+                    alerts::confirm_while(confirmation, signed_out, window, cx, |window, cx| {
+                        run(id, window, cx, remove_signed_out);
+                    });
+                })
+                .ok();
+        });
+    })
+    .detach();
+}
+
+/// Removes the account if it is still signed out, which the list the app
+/// shows may be seconds late to know.
+fn remove_signed_out(backend: &dyn Backend, id: &AccountId) -> Result<NotDone> {
+    if backend.account(id)?.state != LockState::SignedOut {
+        return Ok(Some(
+            "This account is signed in again, so it wasn't removed.",
+        ));
+    }
+    backend.remove_account(id).map(|()| None)
+}
+
+/// The question before removing an account whose SSH agent is as `service`
+/// says, if that is known.
+fn removal(name: &str, service: Option<&SshService>) -> Confirmation {
+    let message = match service {
+        Some(SshService::Installed) => {
+            "The account and its settings are deleted from this computer, for the rbw command \
+             line too. So is its SSH agent: ssh and git can no longer use its keys. The vault \
+             on the server stays."
+        }
+        Some(_) => {
+            "The account and its settings are deleted from this computer, for the rbw command \
+             line too. The vault on the server stays."
+        }
+        None => {
+            "The account and its settings are deleted from this computer, for the rbw command \
+             line too. So is its SSH agent, if it is set up. The vault on the server stays."
+        }
+    };
+    Confirmation {
+        title: format!("Remove {name}?").into(),
+        message: message.into(),
+        confirm: "Remove".into(),
+        destructive: true,
+    }
+}
+
+/// Why what was asked wasn't done, though nothing failed.
+type NotDone = Option<&'static str>;
+
+/// Runs `call` for the account, once however often it is asked. The window
+/// that asked says so if it fails, or why it did nothing.
+fn run(
+    id: AccountId,
+    window: &mut Window,
+    cx: &mut App,
+    call: fn(&dyn Backend, &AccountId) -> Result<NotDone>,
+) {
+    if !begin(&id, cx) {
+        return;
+    }
+    let asked = id.clone();
+    let done = backend::call(cx, move |backend| call(backend, &asked));
+    let window = window.window_handle();
+    cx.spawn(async move |cx| {
+        let result = done.await;
+        cx.update(|cx| {
+            end(&id, cx);
+            let problem = match &result {
+                Ok(not_done) => *not_done,
+                Err(error) => Some(backend::describe(error)),
+            };
+            if let Some(problem) = problem {
+                window
+                    .update(cx, |_, window, cx| alerts::toast(problem, window, cx))
+                    .ok();
+            }
+            refresh(cx);
+        });
+    })
+    .detach();
+}
+
+/// Whether the account is being signed out of or removed.
 pub fn signing_out(id: &AccountId, cx: &App) -> bool {
     cx.try_global::<SigningOut>()
         .is_some_and(|signing_out| signing_out.0.contains(id))
@@ -309,8 +429,10 @@ pub enum Request {
     /// Show this account, in whatever state it is.
     Show(AccountId),
     AddAccount,
-    /// Ask, then sign out of this account and remove it from this computer.
+    /// Ask, then sign out of this account, which stays in the list.
     SignOut(AccountId),
+    /// Ask, then remove this signed-out account from this computer.
+    Remove(AccountId),
     /// Leave adding an account for the account shown before.
     CancelAdd,
     /// Signing in to this account succeeded: show it once its new state is
@@ -325,6 +447,31 @@ pub fn name(account: &Account) -> String {
         .email
         .clone()
         .unwrap_or_else(|| account.id.to_string())
+}
+
+/// The account's name where it must not be taken for another: with its
+/// server when another account has the same address.
+fn distinct_name(account: &Account, accounts: &[Account]) -> String {
+    let shared = accounts
+        .iter()
+        .any(|other| other.id != account.id && name(other).eq_ignore_ascii_case(&name(account)));
+    if shared {
+        format!("{} on {}", name(account), server_name(&account.server))
+    } else {
+        name(account)
+    }
+}
+
+/// How people know the server: its host name.
+pub fn server_name(server: &Server) -> String {
+    match server {
+        Server::BitwardenCom => "bitwarden.com".to_string(),
+        Server::BitwardenEu => "bitwarden.eu".to_string(),
+        Server::SelfHosted(url) => {
+            let rest = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest);
+            rest.split('/').next().unwrap_or(rest).to_string()
+        }
+    }
 }
 
 /// The account's name where there is little room, as in the sidebar: the
@@ -394,6 +541,9 @@ pub fn menu<V: AccountMenu>(
     })
     .when_shown(move |mut menu, _, cx| {
         let accounts: Vec<Account> = Accounts::global(cx).read(cx).list().to_vec();
+        let signed_out = accounts
+            .iter()
+            .any(|account| account.id == current && account.state == LockState::SignedOut);
         owner.update(cx, |_, cx| {
             for account in &accounts {
                 let name = name(account);
@@ -414,10 +564,13 @@ pub fn menu<V: AccountMenu>(
                         .icon(IconName::Plus)
                         .on_click(choose(Request::AddAccount, cx)),
                 )
-                .child(
+                .child(if signed_out {
+                    menu_item("remove-account", "Remove Account…")
+                        .on_click(choose(Request::Remove(current.clone()), cx))
+                } else {
                     menu_item("sign-out", "Sign Out…")
-                        .on_click(choose(Request::SignOut(current.clone()), cx)),
-                )
+                        .on_click(choose(Request::SignOut(current.clone()), cx))
+                })
         })
     })
 }
@@ -435,7 +588,7 @@ fn choose<V: AccountMenu>(
 
 #[cfg(test)]
 mod tests {
-    use rbw_desktop_core::Server;
+    use rbw_desktop_core::{Error, FakeBackend, Operation};
 
     use super::*;
 
@@ -449,6 +602,78 @@ mod tests {
             last_sync: None,
             sync_error: None,
         }
+    }
+
+    #[test]
+    fn removing_says_what_goes() {
+        let name = "alex@example.com";
+        let with_agent = removal(name, Some(&SshService::Installed));
+        let without = removal(name, Some(&SshService::NotInstalled));
+        let others = SshService::InstalledForOther(AccountId::new("work"));
+        let unknown = removal(name, None);
+        assert_eq!(with_agent.title, without.title);
+        for confirmation in [&with_agent, &without, &unknown] {
+            assert!(confirmation.message.contains("its settings"));
+        }
+        assert!(with_agent.message.contains("SSH agent: ssh"));
+        assert!(unknown.message.contains("SSH agent, if it is set up"));
+        assert!(!without.message.contains("SSH"));
+        assert_eq!(removal(name, Some(&others)).message, without.message);
+    }
+
+    #[test]
+    fn only_a_signed_out_account_is_removed() {
+        let fake = FakeBackend::new();
+        let id = fake.accounts().unwrap().remove(0).id;
+        fake.unlock(&id, &FakeBackend::PASSWORD.into()).unwrap();
+        // signed in to since the question was asked, unlocked or locked
+        assert!(remove_signed_out(&fake, &id).unwrap().is_some());
+        fake.lock(&id).unwrap();
+        assert!(remove_signed_out(&fake, &id).unwrap().is_some());
+        assert!(fake.account(&id).is_ok());
+
+        fake.sign_out(&id).unwrap();
+        // nor while nobody can say
+        fake.fail(Operation::Account, Error::Timeout);
+        assert_eq!(remove_signed_out(&fake, &id), Err(Error::Timeout));
+        fake.succeed(Operation::Account);
+        assert!(fake.account(&id).is_ok());
+        assert_eq!(remove_signed_out(&fake, &id), Ok(None));
+        assert_eq!(fake.account(&id), Err(Error::AccountNotFound));
+    }
+
+    #[test]
+    fn accounts_that_share_an_address_go_by_their_server_too() {
+        let home = account("alex", LockState::SignedOut);
+        let mut work = account("alex-2", LockState::Locked);
+        assert_eq!(
+            distinct_name(&home, &[home.clone(), work.clone()]),
+            "alex@example.com"
+        );
+        work.email = Some("Alex@example.com".into());
+        work.server = Server::SelfHosted("https://vault.example.com".into());
+        let both = [home.clone(), work.clone()];
+        assert_eq!(
+            distinct_name(&home, &both),
+            "alex@example.com on bitwarden.com"
+        );
+        assert_eq!(
+            distinct_name(&work, &both),
+            "Alex@example.com on vault.example.com"
+        );
+    }
+
+    #[test]
+    fn servers_by_their_host() {
+        assert_eq!(server_name(&Server::BitwardenEu), "bitwarden.eu");
+        assert_eq!(
+            server_name(&Server::SelfHosted("https://vault.example.com/".into())),
+            "vault.example.com"
+        );
+        assert_eq!(
+            server_name(&Server::SelfHosted("http://127.0.0.1:8080".into())),
+            "127.0.0.1:8080"
+        );
     }
 
     #[test]
@@ -467,6 +692,20 @@ mod tests {
         assert_eq!(
             id(current(&accounts, Some(&gone))),
             Some(accounts[1].id.clone())
+        );
+        // signed out, one only shows when chosen or alone
+        let accounts = [
+            account("old", LockState::SignedOut),
+            account("home", LockState::Locked),
+        ];
+        assert_eq!(id(current(&accounts, None)), Some(accounts[1].id.clone()));
+        assert_eq!(
+            id(current(&accounts, Some(&accounts[0].id))),
+            Some(accounts[0].id.clone())
+        );
+        assert_eq!(
+            id(current(&accounts[..1], None)),
+            Some(accounts[0].id.clone())
         );
         assert_eq!(
             id(current(&accounts[..1], None)),

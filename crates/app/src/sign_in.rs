@@ -73,9 +73,9 @@ pub struct SignIn {
     email_sent: bool,
     /// The account made for this sign-in, removed again if it is abandoned.
     added: Option<AccountId>,
-    /// Ends once an account made for an abandoned sign-in is removed, which
-    /// a new one for the same email waits for.
-    removed: Option<futures::channel::oneshot::Receiver<()>>,
+    /// An account made for an abandoned sign-in, and what ends once it is
+    /// removed, which a new one for the same email waits for.
+    removed: Option<(AccountId, futures::channel::oneshot::Receiver<()>)>,
     problem: Option<&'static str>,
     /// Counts wrong entries, each of which shakes the field.
     wrong: usize,
@@ -390,12 +390,22 @@ impl SignIn {
             return;
         };
         let (done, removed) = futures::channel::oneshot::channel();
+        self.removed = Some((id.clone(), removed));
         backend::forget(cx, move |backend| {
             let result = backend.remove_account(&id);
             done.send(()).ok();
             result
         });
-        self.removed = Some(removed);
+    }
+
+    /// The signed-out account on this computer that has the server and email
+    /// entered, but for one on its way out.
+    fn signed_out_already(&self, cx: &App) -> Option<AccountId> {
+        let leaving = self.removed.as_ref().map(|(id, _)| id);
+        let server = self.chosen_server(cx)?;
+        signed_out_with(&self.accounts, &server, &self.text(&self.email, cx))
+            .filter(|id| Some(*id) != leaving)
+            .cloned()
     }
 
     fn check_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -410,6 +420,10 @@ impl SignIn {
         } else if !valid_email(&self.text(&self.email, cx)) {
             self.problem = Some("Enter your email address.");
             self.email.update(cx, |input, cx| input.focus(window, cx));
+        } else if let Some(known) = self.signed_out_already(cx) {
+            // It is on this computer since it was last signed in to.
+            cx.emit(Request::Show(known));
+            return;
         } else {
             self.go(Step::Password, false, window, cx);
             return;
@@ -486,7 +500,7 @@ impl SignIn {
         // be on its way out.
         let removed = self.removed.take();
         self.task = cx.spawn_in(window, async move |this, cx| {
-            if let Some(removed) = removed {
+            if let Some((_, removed)) = removed {
                 removed.await.ok();
             }
             let adding = this.update(cx, |_, cx| {
@@ -653,7 +667,7 @@ impl SignIn {
     }
 
     /// The account's name, which opens the account menu: other accounts to
-    /// go to, another to add, or signing out of this one.
+    /// go to, another to add, or removing this one.
     fn render_who(&mut self, name: String, cx: &mut Context<Self>) -> AnyElement {
         let Some(account) = self.existing.clone() else {
             return div().child(name).into_any_element();
@@ -935,6 +949,26 @@ fn port_only(start: &str) -> bool {
         .is_some_and(|(host, port)| !host.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// The account of `accounts` with this server and email, if it is signed
+/// out.
+fn signed_out_with<'a>(
+    accounts: &'a [Account],
+    server: &Server,
+    email: &str,
+) -> Option<&'a AccountId> {
+    accounts
+        .iter()
+        .find(|account| {
+            account.state == LockState::SignedOut
+                && account.server == *server
+                && account
+                    .email
+                    .as_deref()
+                    .is_some_and(|known| known.eq_ignore_ascii_case(email))
+        })
+        .map(|account| &account.id)
+}
+
 fn valid_email(email: &str) -> bool {
     email
         .split_once('@')
@@ -1117,6 +1151,30 @@ mod tests {
             assert_eq!(hosted(elsewhere), None, "{elsewhere}");
             assert!(!web_address(elsewhere), "{elsewhere}");
         }
+    }
+
+    #[test]
+    fn adding_a_signed_out_account_finds_it() {
+        let account = |profile: &str, server, state| Account {
+            id: AccountId::new(profile),
+            email: Some("alex@example.com".into()),
+            server,
+            state,
+            touch_id_ready: false,
+            last_sync: None,
+            sync_error: None,
+        };
+        let hosted = Server::SelfHosted("https://vault.example.com".into());
+        let accounts = [
+            account("home", Server::BitwardenCom, LockState::Locked),
+            account("work", hosted.clone(), LockState::SignedOut),
+        ];
+        let find = |server, email| signed_out_with(&accounts, server, email);
+        assert_eq!(find(&hosted, "ALEX@example.com"), Some(&accounts[1].id));
+        assert_eq!(find(&hosted, "sam@example.com"), None);
+        assert_eq!(find(&Server::BitwardenEu, "alex@example.com"), None);
+        // signed in to: it can't be added
+        assert_eq!(find(&Server::BitwardenCom, "alex@example.com"), None);
     }
 
     #[test]
