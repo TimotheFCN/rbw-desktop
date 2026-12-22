@@ -20,14 +20,18 @@ use crate::backend::{self, Load};
 use crate::clipboard;
 use crate::sync_trouble::SyncRetries;
 
-/// How often the accounts are asked whether they locked, unlocked or synced
-/// while a window shows them.
+/// How long after an answer the accounts are asked again whether they
+/// locked, unlocked or synced, while a window shows them.
 const POLL: Duration = Duration::from_secs(2);
-/// How often while no window shows, such as while the app waits in the menu
+/// How long while no window shows, such as while the app waits in the menu
 /// bar or its windows are minimised: often enough to clear the clipboard
 /// soon after a lock, and to keep the menu bar item's Lock up to date. A
 /// window that opens asks at once.
 const POLL_HIDDEN: Duration = Duration::from_secs(30);
+/// How long without typing in a vault before the next character asks for the
+/// accounts: the vault may have locked since the last answer, and what is
+/// typed may be its master password.
+const TYPING_PAUSE: Duration = Duration::from_secs(1);
 
 /// The accounts on this computer and their state, shared by every window.
 pub struct Accounts {
@@ -36,19 +40,61 @@ pub struct Accounts {
     /// follows too.
     chosen: Option<AccountId>,
     refresh_task: Task<()>,
-    /// Whether the accounts are being asked for. One call at a time: rbw
-    /// may take longer than the poll, and a call is never dropped for
-    /// another, which would leave its process running.
-    in_flight: bool,
+    timing: Timing,
     /// Whether something asked again while a call was on the way, which
     /// may have read the accounts before what changed them: its answer
     /// gives way to one more call.
     pending_refresh: bool,
-    /// When the last answer came.
-    completed_at: Instant,
     /// When the app last tried to sync the accounts that stopped syncing.
     pub sync_retries: SyncRetries,
     _poll: Task<()>,
+}
+
+/// When the accounts are due to be asked for again.
+struct Timing {
+    /// Whether the accounts are being asked for. One call at a time: rbw
+    /// may take longer than the poll, and a call is never dropped for
+    /// another, which would leave its process running.
+    in_flight: bool,
+    /// When the last answer came.
+    completed_at: Instant,
+    /// When someone last typed in a vault.
+    typed_at: Option<Instant>,
+}
+
+impl Timing {
+    fn new(now: Instant) -> Self {
+        Self {
+            in_flight: false,
+            completed_at: now,
+            typed_at: None,
+        }
+    }
+
+    fn answered(&mut self, now: Instant) {
+        self.in_flight = false;
+        self.completed_at = now;
+    }
+
+    /// How long the poll waits before it looks again, or `None` when it is
+    /// time to ask. It looks again when that will be, but at least every
+    /// [`POLL`], as the accounts may come to be `watched` meanwhile.
+    fn wait(&self, watched: bool, now: Instant) -> Option<Duration> {
+        if self.in_flight {
+            return Some(POLL);
+        }
+        let every = if watched { POLL } else { POLL_HIDDEN };
+        let left = every.saturating_sub(now.duration_since(self.completed_at));
+        (!left.is_zero()).then(|| left.min(POLL))
+    }
+
+    /// Notes that a character was typed, and says whether it is the first
+    /// after a pause.
+    fn typing_starts(&mut self, now: Instant) -> bool {
+        self.typed_at
+            .replace(now)
+            .is_none_or(|before| now.duration_since(before) >= TYPING_PAUSE)
+    }
 }
 
 /// Each time the accounts have been asked again, changed or not.
@@ -64,35 +110,16 @@ impl Global for Shared {}
 pub fn init(cx: &mut App) {
     let accounts = cx.new(|cx| {
         let poll = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(POLL).await;
-                let asked = this.update(cx, |this: &mut Accounts, cx| {
-                    if this.in_flight {
-                        return;
-                    }
-                    // A secret on the clipboard goes soon after its account
-                    // locks, even while no window shows.
-                    let every = if any_window_shows(cx) || clipboard::has_pending_secret(cx) {
-                        POLL
-                    } else {
-                        POLL_HIDDEN
-                    };
-                    if this.completed_at.elapsed() >= every {
-                        this.refresh(cx);
-                    }
-                });
-                if asked.is_err() {
-                    break;
-                }
+            while let Ok(wait) = this.update(cx, |this: &mut Accounts, cx| this.poll(cx)) {
+                cx.background_executor().timer(wait).await;
             }
         });
         let mut this = Accounts {
             list: Load::Loading,
             chosen: None,
             refresh_task: Task::ready(()),
-            in_flight: false,
             pending_refresh: false,
-            completed_at: Instant::now(),
+            timing: Timing::new(Instant::now()),
             sync_retries: SyncRetries::default(),
             _poll: poll,
         };
@@ -140,17 +167,16 @@ impl Accounts {
     /// a call is on the way, one more follows it, whose answer is the one
     /// shown.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.in_flight {
+        if self.timing.in_flight {
             self.pending_refresh = true;
             return;
         }
-        self.in_flight = true;
+        self.timing.in_flight = true;
         self.refresh_task = backend::request(
             cx,
             |backend| backend.accounts(),
             |this, result, cx| {
-                this.in_flight = false;
-                this.completed_at = Instant::now();
+                this.timing.answered(Instant::now());
                 if std::mem::take(&mut this.pending_refresh) {
                     this.refresh(cx);
                     return;
@@ -171,10 +197,32 @@ impl Accounts {
         );
     }
 
+    /// Asks for the accounts if it is time to, and says how long to wait
+    /// before looking again.
+    fn poll(&mut self, cx: &mut Context<Self>) -> Duration {
+        // A secret on the clipboard goes soon after its account locks, even
+        // while no window shows.
+        let watched = any_window_shows(cx) || clipboard::has_pending_secret(cx);
+        self.timing
+            .wait(watched, Instant::now())
+            .unwrap_or_else(|| {
+                self.refresh(cx);
+                POLL
+            })
+    }
+
+    /// Someone types in a vault: after a pause, asks at once whether it is
+    /// still unlocked rather than at the next poll.
+    pub fn typed(&mut self, cx: &mut Context<Self>) {
+        if self.timing.typing_starts(Instant::now()) {
+            self.refresh_if_idle(cx);
+        }
+    }
+
     /// Asks for the accounts unless an answer is already on the way, for
     /// a window that wants them fresh without anything having changed.
     pub fn refresh_if_idle(&mut self, cx: &mut Context<Self>) {
-        if !self.in_flight {
+        if !self.timing.in_flight {
             self.refresh(cx);
         }
     }
@@ -208,6 +256,14 @@ impl Accounts {
         self.list = Load::Ready(accounts);
         cx.notify();
     }
+}
+
+/// Whether the account is unlocked, as far as the app knows.
+pub fn unlocked(id: &AccountId, cx: &App) -> bool {
+    let accounts = Accounts::global(cx).read(cx);
+    accounts
+        .get(id)
+        .is_some_and(|account| account.state == LockState::Unlocked)
 }
 
 /// The accounts unlocked `before` that aren't any more `now`: locked,
@@ -602,6 +658,66 @@ mod tests {
             last_sync: None,
             sync_error: None,
         }
+    }
+
+    /// When the poll asks, in milliseconds, until `end`, on a clock that
+    /// only this moves: each answer takes `call`, and the accounts are
+    /// watched when `watched` says so.
+    fn asks(call: u64, end: u64, watched: impl Fn(u64) -> bool) -> Vec<u64> {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut timing = Timing::new(start);
+        let (mut asked, mut answer, mut look) = (vec![], None, 0);
+        for now in 0..=end {
+            if answer == Some(now) {
+                timing.answered(at(now));
+                answer = None;
+            }
+            if look == now {
+                let wait = timing.wait(watched(now), at(now)).unwrap_or_else(|| {
+                    assert!(answer.is_none(), "two calls at once");
+                    asked.push(now);
+                    timing.in_flight = true;
+                    answer = Some(now + call);
+                    POLL
+                });
+                assert!(!wait.is_zero() && wait <= POLL);
+                look = now + wait.as_millis() as u64;
+            }
+        }
+        asked
+    }
+
+    #[test]
+    fn a_window_asks_two_seconds_after_each_answer() {
+        assert_eq!(asks(30, 8200, |_| true), [2000, 4030, 6060, 8090]);
+        // a slow rbw gets as long to rest, and never two calls
+        assert_eq!(asks(1900, 10000, |_| true), [2000, 5900, 9800]);
+        let slow = asks(7000, 40000, |_| true);
+        assert!(slow.windows(2).all(|two| {
+            let rest = two[1] - (two[0] + 7000);
+            (2000..4000).contains(&rest)
+        }));
+    }
+
+    #[test]
+    fn without_a_window_it_asks_every_half_minute() {
+        assert_eq!(asks(30, 65000, |_| false), [30000, 60030]);
+        // one that shows again, though nothing says so, is noticed soon
+        let asked = asks(30, 12000, |now| now > 7500);
+        assert_eq!(asked, [8000, 10030]);
+    }
+
+    #[test]
+    fn typing_asks_once_after_a_pause() {
+        let start = Instant::now();
+        let mut timing = Timing::new(start);
+        let mut starts = |ms: u64| timing.typing_starts(start + Duration::from_millis(ms));
+        assert!(starts(0));
+        // steady typing asks no more, however long it goes on
+        assert!((1..100).all(|key| !starts(key * 300)));
+        assert!(starts(99 * 300 + 1000));
+        assert!(!starts(99 * 300 + 1100));
     }
 
     #[test]

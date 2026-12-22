@@ -397,15 +397,12 @@ impl QuickPanel {
             self.loaded = unlocked.clone();
             if let Some((id, last_sync)) = unlocked {
                 if let Some(cached) = vault_cache::get(&id, cx) {
-                    let items = Arc::new(vault::index_shared(cached.items));
-                    let recent = recent_indices(&items, &cached.recent);
-                    self.items = Load::Ready(items);
-                    self.recent = recent;
-                    self.refilter(cx);
+                    let items = vault::index_shared(cached.items);
+                    self.show_items(items, &cached.recent, cx);
                     if cached.stale || cached.last_sync != last_sync {
                         self.load(id, last_sync, cx);
                     } else {
-                        self.refresh_recent_and_icons(id, cx);
+                        self.read_icons(id, cx);
                     }
                 } else {
                     self.load(id, last_sync, cx);
@@ -437,29 +434,48 @@ impl QuickPanel {
         self.copied.clear();
     }
 
-    /// Refreshes the recent-items list and disk-cached icons when the vault
+    /// Reads the disk-cached icons of the items used last when the vault
     /// cache already has fresh summaries, sparing an `rbw item list` spawn.
-    fn refresh_recent_and_icons(&mut self, account: AccountId, cx: &mut Context<Self>) {
+    fn read_icons(&mut self, account: AccountId, cx: &mut Context<Self>) {
         let Some(items) = self.items.ready().cloned() else {
             return;
         };
+        let recent = self.recent.clone();
         self.load_task = backend::request(
             cx,
             move |backend| {
-                let recent_ids = backend.recent_items(&account)?;
-                let recent = recent_indices(&items, &recent_ids);
                 let first = recent.iter().map(|&index| &*items[index].summary);
-                let icons = icons::read_cached(backend, &account, first);
-                Ok((recent, icons))
+                Ok(icons::read_cached(backend, &account, first))
             },
-            |this, result, cx| {
-                if let Ok((recent, icons)) = result {
+            |_, result, cx| {
+                if let Ok(icons) = result {
                     Icons::global(cx).update(cx, |known, cx| known.insert_cached(icons, cx));
-                    this.recent = recent;
-                    this.refilter(cx);
                 }
             },
         );
+    }
+
+    /// Shows the account's items as just read. While the panel is open,
+    /// the items used last keep their order, and the selection its item:
+    /// Return may be on its way to it.
+    fn show_items(&mut self, items: Vec<Indexed>, recent: &[ItemId], cx: &mut Context<Self>) {
+        let selected = self.selection.target().and_then(|row| self.item(row));
+        let selected = selected.map(|item| item.id.clone());
+        let shown = self.items.ready().map(|items| {
+            let ids = self.recent.iter().map(|&index| &items[index].summary.id);
+            ids.cloned().collect::<Vec<_>>()
+        });
+        let recent = keep_order(shown.unwrap_or_default(), recent);
+        self.recent = recent_indices(&items, &recent);
+        self.items = Load::Ready(Arc::new(items));
+        self.refilter(cx);
+        let row = selected.and_then(|id| {
+            (0..self.shown.len()).find(|&row| self.item(row).is_some_and(|item| item.id == id))
+        });
+        if let Some(row) = row {
+            self.selection.row = row;
+            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
     }
 
     /// Loads the account's items, with the icons of those used last. What
@@ -480,12 +496,13 @@ impl QuickPanel {
                 let recent = recent_indices(&items, &recent_ids);
                 let first = recent.iter().map(|&index| &*items[index].summary);
                 let icons = icons::read_cached(backend, &account, first);
-                Ok((items, recent_ids, recent, icons))
+                Ok((items, recent_ids, icons))
             },
             move |this, result, cx| {
                 match result {
-                    Ok((items, recent_ids, recent, icons)) => {
+                    Ok((items, recent_ids, icons)) => {
                         Icons::global(cx).update(cx, |known, cx| known.insert_cached(icons, cx));
+                        let recent = vault_cache::recent(&for_cache, recent_ids.clone(), cx);
                         // Populate the shared cache only if the main window hasn't
                         // already stored a fresh snapshot with folders.
                         let keep_existing = vault_cache::get(&for_cache, cx)
@@ -507,15 +524,25 @@ impl QuickPanel {
                                 cx,
                             );
                         }
-                        this.items = Load::Ready(Arc::new(items));
-                        this.recent = recent;
+                        this.show_items(items, &recent, cx);
                     }
-                    Err(error) => this.items = Load::Failed(error),
+                    Err(error) => {
+                        this.items = Load::Failed(error);
+                        this.refilter(cx);
+                    }
                 }
-                this.refilter(cx);
             },
         );
     }
+}
+
+/// The items used last, `now`, for a list that shows some already: those
+/// keep their places, and the others follow.
+fn keep_order(mut shown: Vec<ItemId>, now: &[ItemId]) -> Vec<ItemId> {
+    let others = now.iter().filter(|item| !shown.contains(item));
+    let others: Vec<_> = others.cloned().collect();
+    shown.extend(others);
+    shown
 }
 
 /// Maps recently used item IDs to their indices in `items`, keeping at most
@@ -1698,6 +1725,21 @@ mod tests {
         assert_eq!(Part::Password.keys(ItemKind::Login), "enter");
         assert_eq!(Part::Number.keys(ItemKind::Card), "enter");
         assert_ne!(Part::SecurityCode.keys(ItemKind::Card), "enter");
+    }
+
+    #[test]
+    fn rows_shown_keep_their_order() {
+        let ids = |names: &[&str]| -> Vec<ItemId> {
+            names.iter().map(|name| ItemId((*name).into())).collect()
+        };
+        let now = ids(&["router", "bank", "mail"]);
+        // the panel opens: the items used last first
+        assert_eq!(keep_order(vec![], &now), now);
+        // it is open: the first row stays the one Return is meant for
+        assert_eq!(
+            keep_order(ids(&["bank", "mail"]), &now),
+            ids(&["bank", "mail", "router"])
+        );
     }
 
     #[test]

@@ -455,7 +455,10 @@ impl VaultView {
             &search,
             window,
             |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => this.refilter(cx),
+                InputEvent::Change => {
+                    Accounts::global(cx).update(cx, |accounts, cx| accounts.typed(cx));
+                    this.refilter(cx);
+                }
                 InputEvent::PressEnter { .. } => {
                     window.focus(&this.list_focus, cx);
                     this.select_index(0, cx);
@@ -726,7 +729,7 @@ impl VaultView {
                         this.items = Load::Ready(Arc::new(loaded.items));
                         this.holds = loaded.holds;
                         this.folders = loaded.folders;
-                        this.recent = loaded.recent;
+                        this.recent = vault_cache::recent(&account, loaded.recent, cx);
                         Icons::global(cx).update(cx, |icons, cx| {
                             icons.prefetch(&account, loaded.ahead.iter().map(|item| &**item), cx)
                         });
