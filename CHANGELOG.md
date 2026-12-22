@@ -24,6 +24,9 @@
 
 ### Fixed
 
+* In dark mode, icons in menus, such as the plus and the checkmark of the
+  account menu, are no longer black, nor is the account menu's text dimmed
+  on the sign-in and lock screens.
 * Signing out no longer leaves on this computer a website's icon that was
   still being fetched or, when the app quits right after, the icons and the
   ids of the items used last.

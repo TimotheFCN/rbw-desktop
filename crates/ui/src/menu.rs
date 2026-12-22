@@ -27,7 +27,7 @@ use gpui::{
 use crate::icon::{IconName, icon};
 use crate::motion as m;
 use crate::scroll::scroll_area;
-use crate::sheet::surface;
+use crate::sheet::{Surface, surface};
 use crate::theme::ActiveTheme;
 
 actions!(
@@ -521,7 +521,7 @@ impl RenderOnce for Popover {
                 )
             })
             .child(
-                surface()
+                standalone(surface(), cx)
                     .map(|surface| {
                         if dialog {
                             surface.p(px(12.)).rounded(px(14.))
@@ -565,6 +565,21 @@ impl RenderOnce for Popover {
             )
             .into_any_element()
     }
+}
+
+/// Gives a menu's surface the window's own text, whatever the control it
+/// hangs from has: a menu takes the text style of where it is made, such as
+/// the quieter colour of an account's name. GPUI only gives it that style
+/// for its layout, though, not while it paints, which is when an
+/// [`icon`] without a colour of its own takes the text's: with none set
+/// here, that one is black.
+fn standalone(surface: Surface, cx: &App) -> Surface {
+    let theme = cx.theme();
+    surface
+        .text_color(theme.colors.text)
+        .text_size(theme.metrics.text_size)
+        .font_weight(FontWeight::NORMAL)
+        .text_left()
 }
 
 /// A submenu of a popover, and what it needs to be drawn.
@@ -638,7 +653,7 @@ impl Submenu {
                             }
                         })
                         .child(
-                            surface()
+                            standalone(surface(), cx)
                                 .min_w(px(180.))
                                 .max_w(px(280.))
                                 .max_h(max_height)
