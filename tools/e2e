@@ -224,15 +224,25 @@ field_waits() {
 	at=$(ring)
 	[[ -n $at && $at != "${1:-}" ]] && sleep 0.3 && [[ $(ring) == "$at" ]]
 }
-# Something shows in a part of the sidebar's empty space, so many points
-# from the window's bottom, and it no longer moves.
-sidebar_shows() {
-	local part picture
+# How a part of the window looks, as 1 if something shows there and 0 if
+# not, then a checksum: its left and top, in points from the window's corner,
+# then its width and height.
+look() {
 	x11_geometry
-	part="$((130 * scale))x$(($2 * scale))+$((win_x + (frame + 25) * scale))+$((win_y + win_h - (frame + $1) * scale))"
-	picture=$(import -window root -crop "$part" +repage -colorspace Gray -format '%[fx:standard_deviation>0.03] %#' info:)
-	[[ $picture == "1 "* ]] && sleep 0.3 &&
-		[[ $(import -window root -crop "$part" +repage -colorspace Gray -format '%[fx:standard_deviation>0.03] %#' info:) == "$picture" ]]
+	import -window root -crop "$(($3 * scale))x$(($4 * scale))+$((win_x + (frame + $1) * scale))+$((win_y + (frame + $2) * scale))" \
+		+repage -colorspace Gray -format '%[fx:standard_deviation>0.03] %#' info:
+}
+# Something shows in such a part, and it no longer moves.
+shows() {
+	local picture
+	picture=$(look "$@")
+	[[ $picture == "1 "* ]] && sleep 0.3 && [[ $(look "$@") == "$picture" ]]
+}
+# The same in the sidebar's empty space, so many points from the window's
+# bottom.
+sidebar_shows() {
+	x11_geometry
+	shows 25 $((win_h / scale - 2 * frame - $1)) 130 "$2"
 }
 # The vault, by the account at the sidebar's bottom, then the menu over it.
 vault_waits() { sidebar_shows 40 28; }
@@ -457,6 +467,7 @@ panel_open() {
 	x11_tray_click 600 300
 	x11_window '^Fastwarden$' 10
 }
+panel_is_open() { [[ -n $(xdotool search --name '^Fastwarden$') ]]; }
 panel_open
 step panel "[[ -n \$(xdotool search --name '^Fastwarden\$') ]]"
 # The Generator tab comes before the search field; its Copy button then has
@@ -471,12 +482,18 @@ sleep 0.4
 type_text "router"
 keys Return
 step panel-search-copied "[[ \$(clipboard) == router-password ]]"
+# the first row's name and username
+router_row=$(look 58 120 150 34)
 keys Escape
 sleep 0.5
 check panel-closed "[[ -z \$(xdotool search --name '^Fastwarden\$') ]]"
 printf nothing | xclip -selection clipboard
 panel_open
+# It shows the items used last as it knew them, then as they are, with this
+# one first.
+until_true "[[ \$(look 58 120 150 34) == '$router_row' ]]" || true
 keys Return
+until_true "[[ \$(clipboard) == router-password ]]" || true
 step panel-recent-copied "[[ \$(clipboard) == router-password ]]"
 # Lock, at the end of the panel's last row.
 x11_click 279 461
@@ -497,10 +514,11 @@ check closed-but-running "[[ -z \$(xdotool search --name '^Vault\$') ]] && kill 
 # The panel is then the only window: a click on the item opens it and
 # another closes it, which leaves the app running too.
 x11_tray_click 600 300
-until_true "[[ -n \$(xdotool search --name '^Fastwarden\$') ]]" || true
+opened=no
+until_true panel_is_open && opened=yes
 x11_tray_click 600 300
-sleep 1
-check panel-toggled-alone "[[ -z \$(xdotool search --name '^Fastwarden\$') ]] && kill -0 $app_pid"
+until_true "! panel_is_open" || true
+check panel-toggled-alone "[[ $opened == yes ]] && ! panel_is_open && kill -0 $app_pid"
 x11_tray_menu "Open Vault"
 x11_window '^Vault$' 10
 main=$window
