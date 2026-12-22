@@ -8,6 +8,7 @@ use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 use super::private_dir;
@@ -31,7 +32,15 @@ pub struct IconCache {
     writes: AtomicUsize,
     written: AtomicUsize,
     pruned: AtomicBool,
+    /// How often icons were forgotten. Held while they are, and while one
+    /// is written.
+    forgets: Mutex<u64>,
 }
+
+/// A moment, as [`IconCache::now`] gives it, since which icons may have
+/// been forgotten.
+#[derive(Clone, Copy)]
+pub struct Moment(u64);
 
 impl IconCache {
     pub fn new(dir: PathBuf) -> Self {
@@ -40,7 +49,19 @@ impl IconCache {
             writes: AtomicUsize::new(0),
             written: AtomicUsize::new(0),
             pruned: AtomicBool::new(false),
+            forgets: Mutex::new(0),
         }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, u64> {
+        self.forgets
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Ask before looking for an icon, for [`Self::put`].
+    pub fn now(&self) -> Moment {
+        Moment(*self.lock())
     }
 
     /// Counts a write of `len` bytes, and says whether it is time to prune.
@@ -82,7 +103,14 @@ impl IconCache {
         fresh(&dir.join(format!("{host}.miss")), MISS_LIFE).then_some(None)
     }
 
-    pub fn put(&self, account: &AccountId, host: &str, icon: Option<&WebsiteIcon>) {
+    /// Keeps what the server had for the host, looked for since `since`. If
+    /// any icons were forgotten meanwhile, it isn't kept: they may have been
+    /// this account's, and its icon would say which site it had.
+    pub fn put(&self, account: &AccountId, host: &str, icon: Option<&WebsiteIcon>, since: Moment) {
+        let forgets = self.lock();
+        if *forgets != since.0 {
+            return;
+        }
         let Some(dir) = self.folder(account) else {
             return;
         };
@@ -116,7 +144,7 @@ impl IconCache {
     }
 
     /// Prunes each account's folder on its own.
-    pub fn prune(&self) {
+    fn prune(&self) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
         };
@@ -129,11 +157,15 @@ impl IconCache {
 
     /// Forgets every icon.
     pub fn clear(&self) -> std::io::Result<()> {
+        let mut forgets = self.lock();
+        *forgets += 1;
         remove(&self.dir)
     }
 
     /// Forgets the account's icons.
     pub fn forget(&self, account: &AccountId) -> std::io::Result<()> {
+        let mut forgets = self.lock();
+        *forgets += 1;
         self.folder(account).map_or(Ok(()), |dir| remove(&dir))
     }
 }
@@ -209,24 +241,35 @@ mod tests {
                 .as_slice()
                 .into(),
         };
-        cache.put(&account, "github.com", Some(&icon));
+        cache.put(&account, "github.com", Some(&icon), cache.now());
         assert_eq!(cache.get(&account, "github.com"), Some(Some(icon.clone())));
-        cache.put(&account, "github.com", None);
+        cache.put(&account, "github.com", None, cache.now());
         assert_eq!(cache.get(&account, "github.com"), Some(None));
-        cache.put(&account, "github.com", Some(&icon));
+        cache.put(&account, "github.com", Some(&icon), cache.now());
         assert_eq!(cache.get(&account, "github.com"), Some(Some(icon.clone())));
         assert!(!dir.join("default/github.com.miss").exists());
 
         // another account's server may have icons this one hasn't
         let other = AccountId::new("work");
         assert_eq!(cache.get(&other, "github.com"), None);
-        cache.put(&other, "example.com", None);
+        cache.put(&other, "example.com", None, cache.now());
         assert_eq!(cache.get(&account, "example.com"), None);
         cache.forget(&other).unwrap();
         assert_eq!(cache.get(&other, "example.com"), None);
         assert_eq!(cache.get(&account, "github.com"), Some(Some(icon)));
+
+        // one still on its way when they are forgotten isn't kept, for that
+        // account or, as rarely matters, another
+        let since = cache.now();
+        cache.forget(&other).unwrap();
+        cache.put(&other, "example.com", None, since);
+        assert_eq!(cache.get(&other, "example.com"), None);
+        assert!(!dir.join("profile-work").exists());
+        cache.put(&other, "example.com", None, cache.now());
+        assert_eq!(cache.get(&other, "example.com"), Some(None));
+
         let parent = AccountId::new("..");
-        cache.put(&parent, "example.com", None);
+        cache.put(&parent, "example.com", None, cache.now());
         assert!(dir.join("profile-../example.com.miss").exists());
         assert!(cache.folder(&AccountId::new("a/b")).is_none());
         {
@@ -237,7 +280,9 @@ mod tests {
             assert_eq!(mode(&dir.join("default/github.com.icon")), 0o600);
             assert_eq!(mode(&dir.join("profile-../example.com.miss")), 0o600);
         }
+        let since = cache.now();
         cache.clear().unwrap();
+        cache.put(&account, "github.com", None, since);
         assert!(!dir.exists());
         cache.clear().unwrap();
     }
@@ -259,7 +304,7 @@ mod tests {
         )
         .unwrap();
         // the first write of a run prunes
-        cache.put(&AccountId::default(), "tiny.example", None);
+        cache.put(&AccountId::default(), "tiny.example", None, cache.now());
         assert!(!old.exists());
         assert!(account.join("new.example.icon").exists());
         cache.clear().unwrap();

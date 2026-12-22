@@ -103,8 +103,16 @@ pub trait Backend: Send + Sync {
         watch: &SignInWatch,
     ) -> Result<()>;
 
-    /// Signs out and removes the account and its local data from this
-    /// computer, for the command line too.
+    /// Ends the account's login and removes the local copy of its vault, for
+    /// the command line too. The account stays, signed out, with its
+    /// settings; [`Backend::sign_in`] signs in to it again. It fails with
+    /// [`Error::VaultNotDeleted`] when the account is signed out but part of
+    /// the copy is still there.
+    fn sign_out(&self, account: &AccountId) -> Result<()>;
+
+    /// Removes the account from this computer, for the command line too:
+    /// its login, the local copy of its vault, its settings, and the SSH
+    /// agent if it is set up for it.
     fn remove_account(&self, account: &AccountId) -> Result<()>;
 
     fn unlock(&self, account: &AccountId, password: &Secret) -> Result<()>;
@@ -257,6 +265,10 @@ pub trait Backend: Send + Sync {
     fn set_preferences(&self, preferences: &Preferences) -> Result<()>;
 
     fn ssh_agent(&self, account: &AccountId) -> Result<SshAgentStatus>;
+
+    /// [`SshAgentStatus::service`] alone, which doesn't need the account's
+    /// vault.
+    fn ssh_service(&self, account: &AccountId) -> Result<SshService>;
 
     /// Installs the account's agent as a login service that serves its SSH
     /// keys. It leaves the account as it is: an agent that runs keeps it

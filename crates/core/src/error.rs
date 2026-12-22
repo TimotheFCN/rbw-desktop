@@ -37,6 +37,10 @@ pub enum Error {
     TouchIdCanceled,
     #[error("Touch ID can't unlock the account now")]
     TouchIdUnavailable,
+    /// The account is signed out, but a copy of its vault that rbw hadn't
+    /// finished writing is still on this computer.
+    #[error("signed out, but a copy of the vault couldn't be deleted in {0}")]
+    VaultNotDeleted(String),
     #[error("no such account")]
     AccountNotFound,
     #[error("an account for this email and server exists: {0}")]

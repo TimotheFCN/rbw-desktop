@@ -14,12 +14,12 @@ main thread. Errors are `Error` values, never text to parse.
 
 | Area | Methods |
 | --- | --- |
-| Accounts | `accounts`, `account`, `add_account`, `sign_in`, `send_email_code`, `register_device`, `remove_account` |
+| Accounts | `accounts`, `account`, `add_account`, `sign_in`, `send_email_code`, `register_device`, `sign_out`, `remove_account` |
 | Locking | `unlock`, `unlock_with_touch_id`, `lock` |
 | Vault | `sync`, `items`, `item`, `unlock_item`, `create_item`, `edit_item`, `delete_item`, `set_favorite`, `move_item`, `folders`, `create_folder`, `verification_code`, `website_icon`, `recent_items`, `item_used` |
 | Generator | `generate` |
 | Settings | `account_settings`, `set_account_settings`, `preferences`, `set_preferences` |
-| SSH agent | `ssh_agent`, `install_ssh_agent`, `uninstall_ssh_agent` |
+| SSH agent | `ssh_agent`, `ssh_service`, `install_ssh_agent`, `uninstall_ssh_agent` |
 | Command line | `command_line_tool`, `set_command_line_tool`, `other_rbw` |
 | About | `rbw_version` |
 
@@ -35,6 +35,17 @@ Security, Keys), pass it to `register_device` and call `sign_in` again. On
 current servers, which email a new device code instead, registering first
 also spares that code. rbw uses the key for that one request and keeps
 nothing of it.
+
+`sign_out` ends the login and removes the local copy of the vault, but keeps
+the profile: its settings, those only the command line sets among them, the
+device's id, so that the server doesn't take it for a new one at the next
+sign-in, and an SSH agent set up for it, which refuses every request until
+then, without asking for a password. `rbw purge` leaves what its agent was
+writing of the vault when it stopped, as during a sync: `sign_out` deletes
+that too, for this account's file alone, and fails with `VaultNotDeleted` if
+it can't, though the account is signed out by then. `remove_account` deletes
+all of it. It doesn't look at whether the account is signed in: ask `account`
+right before if that matters.
 
 An account with an `sso_id` in its rbw configuration signs in on its
 organization's page, in the browser that `rbw-agent` opens. `sign_in` takes a
@@ -100,7 +111,8 @@ folder for what lasts as long as the login session, such as a socket.
 
 `item_used` notes that an item was copied from or opened in the app, and
 `recent_items` lists each account's last 20, newest first: their ids only,
-in `recent.json` next to the preferences. Removing the account forgets them.
+in `recent.json` next to the preferences. Signing out of the account, or
+removing it, forgets them.
 
 `GeneratorOptions::strength` says how hard what the options make is to
 guess, from the options alone: rbw draws each character or word at random,
@@ -171,7 +183,7 @@ pass for an option.
 | `sign_in` | `rbw login --password-stdin [--method ID] [--code-env]`, with the code in `RBW_CODE` |
 | `send_email_code` | `rbw login --password-stdin --method 1 --code ""` |
 | `register_device` | `rbw register --api-key-env`, with the key in `RBW_CLIENT_ID` and `RBW_CLIENT_SECRET` |
-| `remove_account` | `rbw purge --all` |
+| `sign_out`, `remove_account` | `rbw config show`, then `rbw purge`; `rbw purge --all` |
 | `unlock`, `unlock_with_touch_id`, `lock` | `rbw unlock --password-stdin`, `rbw unlock --touch-id`, `rbw lock` |
 | `sync` | `rbw sync` |
 | `items`, `item`, `unlock_item` | `rbw item list`, `rbw item get ID`, `rbw item unlock ID --password-stdin` |
@@ -183,7 +195,8 @@ pass for an option.
 | `generate` | `rbw generate LENGTH`, with `--no-uppercase`, `--no-lowercase`, `--no-numbers`, `--no-symbols` and `--each-class`, or `--only-numbers`, `--nonconfusables`, or `--diceware` with `--separator`, `--capitalize` and `--include-number` |
 | `recent_items`, `item_used` | none: `recent.json` |
 | `account_settings`, `set_account_settings` | `rbw config show`, `rbw config set` |
-| `ssh_agent` | `rbw ssh-agent status --json`, and the SSH keys of `rbw item list` |
+| `ssh_service` | `rbw ssh-agent status --json` |
+| `ssh_agent` | the same, and the SSH keys of `rbw item list` |
 | `install_ssh_agent`, `uninstall_ssh_agent` | `rbw ssh-agent install`, `rbw ssh-agent uninstall` |
 | `command_line_tool`, `set_command_line_tool` | none: a link to the bundled `rbw` |
 | `other_rbw` | `rbw --version` of the one found |
