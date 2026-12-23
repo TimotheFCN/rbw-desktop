@@ -339,8 +339,8 @@ step edited-notes "raw 'j[\"notes\"] == \"first line\\nsecond line\"' | grep -qx
 check edited-websites "raw '[u[\"uri\"] for u in j[\"data\"][\"uris\"]] == [\"e2e.example\"]' | grep -qx True"
 check edited-fields "raw '[(f[\"name\"], f[\"value\"]) for f in j[\"fields\"]] == [(\"Member\", \"4471\")]' | grep -qx True"
 check edit-kept-the-password "[[ -n \$(raw 'j[\"data\"][\"password\"]') ]]"
-# A new item whose notes the server refuses: it says why, and the sheet, still open, quotes
-# it over its buttons on two lines, where the app's own sentence takes one.
+# A new favourite whose notes the server refuses: it says why, and the sheet, still open,
+# quotes it over its buttons on two lines, where the app's own sentence takes one.
 keys ctrl+n
 sleep 0.5
 type_text "E2E refused"
@@ -349,6 +349,8 @@ keys Tab Tab Tab Tab Tab Tab Tab Tab
 printf 'recovery codes %.0s' {1..600} | xclip -selection clipboard
 keys ctrl+v
 sleep 0.5
+# Add Field, the folder, the star, then back to the notes.
+keys Tab Tab Tab space shift+Tab shift+Tab shift+Tab
 keys ctrl+Return
 # Whether there is red text from so many points from the window's bottom,
 # on one line.
@@ -360,11 +362,14 @@ red_line() {
 until_true "red_line 86" || true
 step save-refused "red_line 86 && red_line 68 && grep -q 'api request returned error: 400: .*maximum' '$work/app.log'"
 check refused-not-created "query 'all(i[\"name\"] != \"E2E refused\" for i in j)' '' item list | grep -qx True"
-# Escape asks before throwing the item away; Cancel has the keyboard.
-keys Escape
-sleep 0.5
-keys Tab Return
-sleep 0.5
+# With shorter notes, Save again creates it, once, with its star.
+keys ctrl+a
+type_text "short"
+keys ctrl+Return
+refused='[i["favorite"] for i in j if i["name"] == "E2E refused"]'
+until_true "query '$refused' '' item list | grep -q True" || true
+step saved-with-its-star "query '$refused' '' item list | grep -Fqx '[True]'"
+cli '' item delete -- "$(query '[i["id"] for i in j if i["name"] == "E2E refused"][0]' '' item list)" >/dev/null
 # The list keeps the selection; its menu: Copy Username, Copy Password,
 # then Add to Favorites.
 x11_click $((sidebar + list + 100)) $((toolbar + 300))

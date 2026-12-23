@@ -944,7 +944,12 @@ impl Backend for FakeBackend {
         Ok(())
     }
 
-    fn create_item(&self, account: &AccountId, data: &ItemData) -> Result<ItemSummary> {
+    fn create_item(
+        &self,
+        account: &AccountId,
+        data: &ItemData,
+        favorite: bool,
+    ) -> Result<ItemSummary> {
         let mut state = self.online(Operation::CreateItem)?;
         let id = ItemId(state.new_id());
         let account = state.unlocked(account)?;
@@ -953,7 +958,7 @@ impl Backend for FakeBackend {
             id,
             data: complete(data.clone()),
             organization: None,
-            favorite: false,
+            favorite,
             editable: true,
             reprompt: false,
         };
@@ -969,6 +974,7 @@ impl Backend for FakeBackend {
         account: &AccountId,
         item: &ItemId,
         data: &ItemData,
+        favorite: Option<bool>,
     ) -> Result<ItemSummary> {
         let mut state = self.online(Operation::EditItem)?;
         let account = state.unlocked(account)?;
@@ -979,6 +985,7 @@ impl Backend for FakeBackend {
             return Err(Error::InvalidItem("an item's kind can't change".into()));
         }
         item.data = complete(data.clone());
+        item.favorite = favorite.unwrap_or(item.favorite);
         let id = item.id.clone();
         account.modified.insert(id.clone(), SystemTime::now());
         let modified = account.modified(&id);
@@ -1467,20 +1474,20 @@ mod tests {
             password: "pw".into(),
             ..Login::default()
         });
-        let created = fake.create_item(&id, &data).unwrap();
+        let created = fake.create_item(&id, &data, false).unwrap();
         assert_eq!(created.subtitle.as_deref(), Some("me"));
         assert_eq!(fake.item(&id, &created.id).unwrap().data, data);
 
         data.name = "Renamed".into();
-        fake.edit_item(&id, &created.id, &data).unwrap();
-        fake.set_favorite(&id, &created.id, true).unwrap();
+        fake.edit_item(&id, &created.id, &data, Some(true)).unwrap();
+        fake.edit_item(&id, &created.id, &data, None).unwrap();
         let item = fake.item(&id, &created.id).unwrap();
         assert_eq!(item.data.name, "Renamed");
         assert!(item.favorite);
 
         data.content = ItemContent::SecureNote;
         assert!(matches!(
-            fake.edit_item(&id, &created.id, &data),
+            fake.edit_item(&id, &created.id, &data, None),
             Err(Error::InvalidItem(_))
         ));
         fake.delete_item(&id, &created.id).unwrap();
@@ -1515,7 +1522,7 @@ mod tests {
             private_key: "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n".into(),
             ..crate::SshKey::default()
         });
-        let key = fake.create_item(&id, &key).unwrap();
+        let key = fake.create_item(&id, &key, false).unwrap();
         // The public key, from the private one.
         assert_eq!(key.subtitle.as_deref(), Some("Ed25519 key"));
     }
@@ -1545,7 +1552,7 @@ mod tests {
         let item = fake.item(&id, &bank.id).unwrap();
         assert!(item.reprompt);
         fake.verification_code(&id, &bank.id).unwrap();
-        fake.edit_item(&id, &bank.id, &item.data).unwrap();
+        fake.edit_item(&id, &bank.id, &item.data, None).unwrap();
         fake.lock(&id).unwrap();
         fake.unlock(&id, &FakeBackend::PASSWORD.into()).unwrap();
         assert_eq!(fake.item(&id, &bank.id), Err(Error::RepromptRequired));

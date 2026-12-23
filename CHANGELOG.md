@@ -54,6 +54,10 @@
 * One item in the encryption format of very old accounts no longer keeps
   the whole vault from loading, nor does a damaged one. That item is left
   out of the list.
+* A new item marked as a favorite is saved with its star at once. When only
+  the star failed, the sheet stayed open with the item already saved, and
+  Save again created a second one. An edit and its star are saved at once
+  too, so the star is no longer lost when the app then fails to sync.
 * The SSH agent signs with ECDSA keys, and no longer offers security keys
   (`sk-` types) kept in the vault, which it can't sign with.
 * An SSO login that the browser never finishes gives up after 10 minutes.

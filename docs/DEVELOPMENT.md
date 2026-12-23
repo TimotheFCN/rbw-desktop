@@ -141,7 +141,8 @@ shared items, some protected), runs the app on rbw with a private `HOME`,
 clicks: add an account on a self-hosted server, open, copy (pasted back
 into the search to check the clipboard), create, edit (the name, then
 notes on two lines, another website and a custom field), an item with notes
-too long for the server, whose reason the sheet shows, favourite, move,
+too long for the server, whose reason the sheet shows, then saved once with
+its star, favourite, move,
 delete, a protected item, a copied password cleared by locking, lock,
 unlock, a second account, switch, an SSO login up to its page (its
 address, copying it, and canceling, then closing the window, each of which

@@ -926,8 +926,15 @@ impl Backend for RbwBackend {
         )
     }
 
-    fn create_item(&self, account: &AccountId, data: &ItemData) -> Result<ItemSummary> {
-        self.save(account, &["item", "create"], &ItemJson::from_data(data))
+    fn create_item(
+        &self,
+        account: &AccountId,
+        data: &ItemData,
+        favorite: bool,
+    ) -> Result<ItemSummary> {
+        let mut created = ItemJson::from_data(data);
+        created.favorite = Some(favorite);
+        self.save(account, &["item", "create"], &created)
     }
 
     fn edit_item(
@@ -935,12 +942,14 @@ impl Backend for RbwBackend {
         account: &AccountId,
         item: &ItemId,
         data: &ItemData,
+        favorite: Option<bool>,
     ) -> Result<ItemSummary> {
         // without an organization, rbw keeps the item in its own, and
         // refuses a read-only item itself
         let args = ["item", "edit", "--", &item.0];
         let mut edited = ItemJson::from_data(data);
         edited.id = Some(item.0.clone());
+        edited.favorite = favorite;
         match self.save_or_fail(account, &args, &edited) {
             Ok(saved) => Ok(saved),
             // an rbw that reads no organization as moving the item out of
@@ -1414,6 +1423,28 @@ mod tests {
     fn fails_with(dir: &Path, list: &str, code: &str) {
         let error = format!(r#"{{"code":"{code}","message":"m"}}"#);
         std::fs::write(dir.join(list), error).unwrap();
+    }
+
+    #[test]
+    fn a_save_sends_the_star_along() {
+        let dir = std::env::temp_dir().join(format!("rbw-desktop-star-{}", std::process::id()));
+        let backend = scripted(
+            &dir,
+            r#"echo "$1 $2 $(cat)" >>sent; echo '{"id":"1","type":2,"name":"Note"}'"#,
+        );
+        let (id, item) = (AccountId::default(), ItemId("1".into()));
+        let data = ItemData::new(crate::ItemKind::SecureNote);
+        backend.create_item(&id, &data, true).unwrap();
+        backend.edit_item(&id, &item, &data, Some(false)).unwrap();
+        backend.edit_item(&id, &item, &data, None).unwrap();
+        let sent = std::fs::read_to_string(dir.join("sent")).unwrap();
+        let sent: Vec<_> = sent.lines().collect();
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert!(sent[0].starts_with("item create ") && sent[0].contains(r#""favorite":true"#));
+        assert!(sent[1].starts_with("item edit ") && sent[1].contains(r#""favorite":false"#));
+        // one that wasn't touched may have changed elsewhere
+        assert!(!sent[2].contains("favorite"), "{}", sent[2]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

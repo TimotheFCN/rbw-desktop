@@ -114,7 +114,7 @@ fn against_vaultwarden() {
     assert_eq!(dashes.name, "--help");
     let mut github = login("GitHub", "first-password");
     github.folder = Some(folder.id.clone());
-    let created = backend.create_item(&id, &github).unwrap();
+    let created = backend.create_item(&id, &github, false).unwrap();
     assert_eq!(created.subtitle.as_deref(), Some("octo"));
     assert!(created.has_code && created.editable);
     assert_eq!(created.folder, Some(folder.id.clone()));
@@ -137,13 +137,14 @@ fn against_vaultwarden() {
     // the server takes a copy up to a second older than the item as current
     std::thread::sleep(Duration::from_secs(2));
     github.revision = read.data.revision.clone();
-    backend.edit_item(&id, &created.id, &github).unwrap();
+    backend
+        .edit_item(&id, &created.id, &github, Some(true))
+        .unwrap();
     // a second edit of the same read: the item changed since
     assert_eq!(
-        backend.edit_item(&id, &created.id, &github),
+        backend.edit_item(&id, &created.id, &github, Some(false)),
         Err(Error::Conflict)
     );
-    backend.set_favorite(&id, &created.id, true).unwrap();
     let edited = backend.item(&id, &created.id).unwrap();
     assert_eq!(content(edited.data), content(github));
     assert!(edited.favorite);
@@ -169,8 +170,9 @@ fn against_vaultwarden() {
         exp_year: "2029".into(),
         code: "123".into(),
     });
-    let saved = backend.create_item(&id, &card).unwrap();
+    let saved = backend.create_item(&id, &card, true).unwrap();
     assert_eq!(saved.subtitle.as_deref(), Some("Visa"));
+    assert!(saved.favorite && !created.favorite);
     assert_eq!(content(backend.item(&id, &saved.id).unwrap().data), card);
 
     let mut identity = ItemData::new(ItemKind::Identity);
@@ -181,7 +183,7 @@ fn against_vaultwarden() {
         passport_number: "19AB12345".into(),
         ..Identity::default()
     });
-    let saved = backend.create_item(&id, &identity).unwrap();
+    let saved = backend.create_item(&id, &identity, false).unwrap();
     assert_eq!(saved.subtitle.as_deref(), Some("Alex Martin"));
     assert_eq!(
         content(backend.item(&id, &saved.id).unwrap().data),
@@ -194,7 +196,7 @@ fn against_vaultwarden() {
         private_key: SSH_PRIVATE_KEY.into(),
         ..SshKey::default()
     });
-    let saved_key = backend.create_item(&id, &key).unwrap();
+    let saved_key = backend.create_item(&id, &key, false).unwrap();
     assert_eq!(saved_key.subtitle.as_deref(), Some("Ed25519 key"));
     let ItemContent::SshKey(read) = backend.item(&id, &saved_key.id).unwrap().data.content else {
         panic!("not an SSH key");
@@ -203,7 +205,7 @@ fn against_vaultwarden() {
 
     let mut note = ItemData::new(ItemKind::SecureNote);
     note.name = "Old".into();
-    let old = backend.create_item(&id, &note).unwrap();
+    let old = backend.create_item(&id, &note, false).unwrap();
     backend.delete_item(&id, &old.id).unwrap();
     assert_eq!(backend.item(&id, &old.id), Err(Error::NotFound));
     // and the two organization items that vaultwarden.sh made
@@ -436,7 +438,7 @@ fn against_vaultwarden() {
         totp: env("RBW_DESKTOP_TEST_TOTP_SECRET").into(),
         ..Login::default()
     });
-    let authenticator = backend.create_item(&id, &authenticator).unwrap();
+    let authenticator = backend.create_item(&id, &authenticator, false).unwrap();
     let current = backend.verification_code(&id, &authenticator.id).unwrap();
     if let Ok(left) = current.expires_at.duration_since(SystemTime::now()) {
         std::thread::sleep(left + Duration::from_secs(1));

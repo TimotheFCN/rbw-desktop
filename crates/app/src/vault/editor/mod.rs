@@ -16,8 +16,8 @@ use gpui::{
     ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, actions,
 };
 use rbw_desktop_core::{
-    AccountId, CustomField, Error, FieldValue, Folder, FolderId, Item, ItemContent, ItemData,
-    ItemId, ItemKind, Secret,
+    AccountId, Backend, CustomField, Error, FieldValue, Folder, FolderId, Item, ItemContent,
+    ItemData, ItemId, ItemKind, Result, Secret,
 };
 use rbw_desktop_ui::{Confirmation, IconName};
 
@@ -814,39 +814,18 @@ impl ItemEditor {
             cx.notify();
             return;
         }
-        let favorite = self.favorite;
-        let editing = self
-            .editing
-            .as_ref()
-            .map(|item| (item.id.clone(), item.favorite, item.data != data));
-        if let Some((_, was_favorite, false)) = editing
-            && was_favorite == favorite
-        {
+        let Some(change) = Change::of(self.editing.as_ref(), data, self.favorite) else {
             // Nothing changed, so nothing is sent.
             self.close(None, window, cx);
             return;
-        }
+        };
         self.saving = true;
         cx.notify();
         let account = self.account.clone();
         self.task = backend::request_network_in(
             window,
             cx,
-            move |backend| {
-                let (id, was_favorite) = match editing {
-                    Some((id, was_favorite, changed)) => {
-                        if changed {
-                            backend.edit_item(&account, &id, &data)?;
-                        }
-                        (id, was_favorite)
-                    }
-                    None => (backend.create_item(&account, &data)?.id, false),
-                };
-                if favorite != was_favorite {
-                    backend.set_favorite(&account, &id, favorite)?;
-                }
-                Ok(id)
-            },
+            move |backend| change.save(backend, &account),
             |this, result, window, cx| {
                 this.saving = false;
                 match result {
@@ -994,6 +973,56 @@ impl ItemEditor {
     }
 }
 
+/// What Save sends, always in one request: after two, the first could be
+/// saved and the second fail, and Save again would then create a second item
+/// or find that the item changed.
+enum Change {
+    Create {
+        data: ItemData,
+        favorite: bool,
+    },
+    Edit {
+        id: ItemId,
+        data: ItemData,
+        /// Only when it changed here: it may have changed elsewhere.
+        favorite: Option<bool>,
+    },
+    Favorite(ItemId, bool),
+}
+
+impl Change {
+    /// `None` when nothing changed of the item being edited.
+    fn of(editing: Option<&Item>, data: ItemData, favorite: bool) -> Option<Self> {
+        let Some(item) = editing else {
+            return Some(Self::Create { data, favorite });
+        };
+        let id = item.id.clone();
+        let changed = (item.favorite != favorite).then_some(favorite);
+        if item.data != data {
+            return Some(Self::Edit {
+                id,
+                data,
+                favorite: changed,
+            });
+        }
+        changed.map(|favorite| Self::Favorite(id, favorite))
+    }
+
+    fn save(self, backend: &dyn Backend, account: &AccountId) -> Result<ItemId> {
+        match self {
+            Self::Create { data, favorite } => backend
+                .create_item(account, &data, favorite)
+                .map(|item| item.id),
+            Self::Edit { id, data, favorite } => backend
+                .edit_item(account, &id, &data, favorite)
+                .map(|item| item.id),
+            Self::Favorite(id, favorite) => {
+                backend.set_favorite(account, &id, favorite).map(|()| id)
+            }
+        }
+    }
+}
+
 /// The fields of a kind, besides the name.
 fn kind_keys(kind: ItemKind) -> &'static [Key] {
     match kind {
@@ -1114,5 +1143,107 @@ impl Focusable for ItemEditor {
 impl Render for ItemEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_sheet(window, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rbw_desktop_core::{FakeBackend, Operation};
+
+    use super::*;
+
+    /// What saving, or marking a favourite, can fail with.
+    fn failures() -> [Error; 8] {
+        [
+            Error::Server {
+                message: "api request returned error: 400".into(),
+                reason: None,
+            },
+            Error::Offline,
+            Error::Conflict,
+            Error::SavedNotSynced,
+            Error::AttachmentsAtRisk,
+            Error::Locked,
+            Error::RepromptRequired,
+            Error::Timeout,
+        ]
+    }
+
+    fn unlocked() -> (FakeBackend, AccountId) {
+        let fake = FakeBackend::new();
+        let id = fake.accounts().unwrap().remove(0).id;
+        fake.unlock(&id, &FakeBackend::PASSWORD.into()).unwrap();
+        (fake, id)
+    }
+
+    fn note(name: &str) -> ItemData {
+        ItemData {
+            name: name.into(),
+            ..ItemData::new(ItemKind::SecureNote)
+        }
+    }
+
+    fn named(fake: &FakeBackend, account: &AccountId, name: &str) -> Vec<bool> {
+        let items = fake.items(account).unwrap().items;
+        let found = items.iter().filter(|item| item.name == name);
+        found.map(|item| item.favorite).collect()
+    }
+
+    #[test]
+    fn a_new_favourite_is_created_once_whatever_fails() {
+        let (fake, account) = unlocked();
+        let create = || Change::of(None, note("New"), true).unwrap();
+        for error in failures() {
+            // it takes no second request, which could fail once the item is
+            // there
+            fake.fail(Operation::SetFavorite, error.clone());
+            // refused as a whole: there is nothing yet, so Save again is safe
+            fake.fail(Operation::CreateItem, error.clone());
+            assert_eq!(create().save(&fake, &account), Err(error));
+            assert!(named(&fake, &account, "New").is_empty());
+            fake.succeed(Operation::CreateItem);
+            let id = create().save(&fake, &account).unwrap();
+            assert_eq!(named(&fake, &account, "New"), [true]);
+            fake.delete_item(&account, &id).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_edit_and_its_star_are_saved_together() {
+        let (fake, account) = unlocked();
+        let id = fake
+            .create_item(&account, &note("Before"), false)
+            .unwrap()
+            .id;
+        for (turn, error) in failures().into_iter().enumerate() {
+            let item = fake.item(&account, &id).unwrap();
+            let (name, star) = (format!("Turn {turn}"), !item.favorite);
+            let edit = || Change::of(Some(&item), note(&name), star).unwrap();
+            fake.fail(Operation::SetFavorite, error.clone());
+            fake.fail(Operation::EditItem, error.clone());
+            assert_eq!(edit().save(&fake, &account), Err(error));
+            assert_eq!(fake.item(&account, &id).unwrap(), item);
+            fake.succeed(Operation::EditItem);
+            assert_eq!(edit().save(&fake, &account), Ok(id.clone()));
+            assert_eq!(named(&fake, &account, &name), [star]);
+        }
+    }
+
+    #[test]
+    fn only_what_changed_is_sent() {
+        let (fake, account) = unlocked();
+        let id = fake.create_item(&account, &note("Note"), true).unwrap().id;
+        let item = fake.item(&account, &id).unwrap();
+        assert!(Change::of(Some(&item), item.data.clone(), true).is_none());
+        // the star of an item that otherwise stays, without its secrets
+        fake.fail(Operation::EditItem, Error::Conflict);
+        let star = Change::of(Some(&item), item.data.clone(), false).unwrap();
+        assert_eq!(star.save(&fake, &account), Ok(id.clone()));
+        assert_eq!(named(&fake, &account, "Note"), [false]);
+        fake.succeed(Operation::EditItem);
+        // a star set elsewhere meanwhile stays
+        let edit = Change::of(Some(&item), note("Renamed"), true).unwrap();
+        assert_eq!(edit.save(&fake, &account), Ok(id));
+        assert_eq!(named(&fake, &account, "Renamed"), [false]);
     }
 }
