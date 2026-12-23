@@ -45,6 +45,7 @@ export PATH="$HOME/.cargo/bin:$PATH" CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-8}
 source "$root/tools/lib/rbw-ng.sh"
 rbw_ng_checkout
 if ((build)); then
+	rbw_ng_forget_other_checkout
 	CARGO_TARGET_DIR=$RBW_NG_TARGET_DIR cargo build --quiet --locked --release --bins \
 		--manifest-path "$RBW_NG/Cargo.toml"
 	cargo build --quiet --manifest-path "$root/Cargo.toml" -p rbw-desktop

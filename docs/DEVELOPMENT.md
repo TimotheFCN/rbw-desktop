@@ -124,6 +124,8 @@ tools/e2e --no-build
 
 Without `RBW_NG`, `tools/e2e` fetches the commit that `packaging/rbw-ng.env`
 pins into `target/rbw-ng-src`, once (see [AGENTS.md](../AGENTS.md)).
+Both build into `target/rbw-ng`, where going from one checkout to another
+builds rbw-ng itself again.
 Vaultwarden is the release pinned in `tools/e2e`; `VAULTWARDEN_IMAGE` names
 another, such as `vaultwarden/server:latest`, which the nightly canary runs.
 
