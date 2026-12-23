@@ -204,7 +204,7 @@ pass for an option.
 | `recent_items`, `item_used` | none: `recent.json` |
 | `account_settings`, `set_account_settings` | `rbw config show`, `rbw config set` |
 | `ssh_service` | `rbw ssh-agent status --json` |
-| `ssh_agent` | the same, and the SSH keys of `rbw item list` |
+| `ssh_agent` | the same, and `rbw item list --type ssh-key`, with `--with-left-out` as for `items` once the local copy can tell |
 | `install_ssh_agent`, `uninstall_ssh_agent` | `rbw ssh-agent install`, `rbw ssh-agent uninstall` |
 | `command_line_tool`, `set_command_line_tool` | none: a link to the bundled `rbw` |
 | `other_rbw` | `rbw --version` of the one found |

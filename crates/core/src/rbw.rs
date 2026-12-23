@@ -173,14 +173,26 @@ impl RbwBackend {
     /// The account's SSH keys: `None` while it is locked or signed out.
     fn ssh_keys(&self, account: &AccountId) -> Result<Option<Vec<crate::SshKeySummary>>> {
         let list = |args: &[&str]| self.json::<Vec<ItemJson>>(account, args, None, Wait::Local);
-        let items = match list(&["item", "list", "--type", "ssh-key"]) {
-            // an rbw without --type
-            Err(Error::InvalidItem(_)) => list(&["item", "list"]),
-            listed => listed,
+        let kind = ["--type", "ssh-key"];
+        // one damaged key fails the plain list. The other would sync first
+        // with a local vault that can't tell what it leaves out, so it is
+        // asked only once `items` or `left_out` found that this one can: with
+        // a damaged key, `items` finds out as soon as the vault shows
+        let says = self.says_left_out().contains(account);
+        let without_damaged = says
+            .then(|| self.with_left_out(account, &kind, Wait::Local))
+            .filter(|listed| listed.as_ref().err().is_none_or(is_closed));
+        let items = match without_damaged {
+            Some(listed) => listed.map(|list| list.items),
+            None => match list(&["item", "list", "--type", "ssh-key"]) {
+                // an rbw without --type
+                Err(Error::InvalidItem(_)) => list(&["item", "list"]),
+                listed => listed,
+            },
         };
         match items {
             Ok(items) => Ok(Some(items.iter().filter_map(ItemJson::ssh_key).collect())),
-            Err(Error::Locked | Error::NotSignedIn | Error::PasswordRequired) => Ok(None),
+            Err(error) if is_closed(&error) => Ok(None),
             Err(error) => Err(error),
         }
     }
@@ -193,17 +205,26 @@ impl RbwBackend {
 
     /// The list with what it leaves out, from an rbw that can tell. It syncs
     /// first when the local vault is from before rbw-ng 1.23, and fails when
-    /// that does.
-    fn items_with_left_out(&self, account: &AccountId, wait: Wait) -> Result<ItemList> {
-        let list: Result<WithLeftOutJson> =
-            self.json(account, &["item", "list", "--with-left-out"], None, wait);
+    /// that does. `only` narrows it.
+    fn with_left_out(
+        &self,
+        account: &AccountId,
+        only: &[&str],
+        wait: Wait,
+    ) -> Result<WithLeftOutJson> {
+        let args = [&["item", "list", "--with-left-out"], only].concat();
+        let list = self.json(account, &args, None, wait);
         let mut says = self.says_left_out();
         match &list {
             Ok(_) => says.insert(account.clone()),
             Err(_) => says.remove(account),
         };
         drop(says);
-        Ok(list?.list())
+        list
+    }
+
+    fn items_with_left_out(&self, account: &AccountId, wait: Wait) -> Result<ItemList> {
+        Ok(self.with_left_out(account, &[], wait)?.list())
     }
 
     /// The account's SSH agent service, without its keys.
@@ -313,6 +334,14 @@ impl RbwBackend {
         write_json(&self.recent, &recent)
             .map_err(|error| Error::Other(format!("can't save the recent items: {error}")))
     }
+}
+
+/// Whether the vault is closed, so that no list of it can be had.
+fn is_closed(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Locked | Error::NotSignedIn | Error::PasswordRequired
+    )
 }
 
 /// Writes `value` whole next to `path`, then moves it over the old file:
@@ -845,19 +874,12 @@ impl Backend for RbwBackend {
     }
 
     fn items(&self, account: &AccountId) -> Result<ItemList> {
-        // the vault is closed, whatever the options
-        let closed = |error: &Error| {
-            matches!(
-                error,
-                Error::Locked | Error::NotSignedIn | Error::PasswordRequired
-            )
-        };
         let can_tell = self.rbw.version()?.since(WITH_LEFT_OUT);
         let says = self.says_left_out().contains(account);
         if says {
             match self.items_with_left_out(account, Wait::Local) {
                 // as when an older rbw wrote the vault since, offline
-                Err(error) if !closed(&error) => {}
+                Err(error) if !is_closed(&error) => {}
                 listed => return listed,
             }
         }
@@ -872,7 +894,7 @@ impl Backend for RbwBackend {
                 Ok(list)
             }
             // one damaged entry fails the whole list, but not this one
-            Err(error) if can_tell && !closed(&error) && error != Error::Timeout => self
+            Err(error) if can_tell && !is_closed(&error) && error != Error::Timeout => self
                 .items_with_left_out(account, Wait::Local)
                 .map_err(|_| error),
             Err(error) => Err(error),
@@ -1399,8 +1421,15 @@ mod tests {
             &dir,
             r#"fails() { if [ -e "$1" ]; then cat "$1" >&2; exit 1; fi; }
             items='{"id":"1","type":2,"name":"Note"},{"id":"2","type":99,"name":"New kind"}'
+            keys='{"id":"4","type":5,"name":"Laptop","sshKey":{"keyFingerprint":"SHA256:x"}}'
             case "$*" in
             --version) echo "rbw-ng $(cat version)" ;;
+            "item list --type ssh-key") echo keys >>asked; fails plain; echo "[$keys]" ;;
+            "item list --with-left-out --type ssh-key")
+                echo keys-option >>asked
+                fails option
+                echo "{\"items\":[$keys],\"leftOut\":[{\"id\":\"3\",\"type\":5,\"code\":\"other\"}]}"
+                ;;
             "item list") echo plain >>asked; fails plain; echo "[$items]" ;;
             "item list --with-left-out")
                 echo option >>asked
@@ -1503,6 +1532,40 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_ssh_key_no_longer_hides_the_others() {
+        let (dir, backend) = listing("keys", "1.23.0");
+        let id = AccountId::default();
+        let names = || {
+            let keys = backend.ssh_keys(&id)?.unwrap_or_default();
+            Ok(keys.into_iter().map(|key| key.name).collect::<Vec<_>>())
+        };
+        fails_with(&dir, "plain", "other");
+        // whether the option would sync first isn't known yet
+        assert_eq!(names(), Err(Error::Other("m".into())));
+        assert_eq!(asked(&dir), "keys");
+        // the vault shows, which finds out that it doesn't
+        backend.items(&id).unwrap();
+        asked(&dir);
+        assert_eq!(names(), Ok(vec!["Laptop".into()]));
+        assert_eq!(asked(&dir), "keys-option");
+        // it would again, as when an older rbw wrote the vault since: the
+        // plain list, at once the next time
+        std::fs::remove_file(dir.join("plain")).unwrap();
+        fails_with(&dir, "option", "network");
+        assert_eq!(names(), Ok(vec!["Laptop".into()]));
+        assert_eq!(names(), Ok(vec!["Laptop".into()]));
+        assert_eq!(asked(&dir), "keys-option keys keys");
+        // a closed vault is asked once, and has no keys to tell
+        std::fs::remove_file(dir.join("option")).unwrap();
+        backend.left_out(&id).unwrap();
+        asked(&dir);
+        fails_with(&dir, "option", "locked");
+        assert_eq!(backend.ssh_keys(&id), Ok(None));
+        assert_eq!(asked(&dir), "keys-option");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn an_older_rbw_is_never_asked_what_it_leaves_out() {
         let (dir, backend) = listing("old", "1.22.1");
         let id = AccountId::default();
@@ -1511,6 +1574,11 @@ mod tests {
         assert_eq!((list.items.len(), list.left_out), (1, Some(1)));
         assert_eq!(backend.left_out(&id), Ok(1));
         assert_eq!(asked(&dir), "plain plain");
+        // nor for its SSH keys, of which a damaged one still fails the list
+        assert_eq!(backend.ssh_keys(&id).unwrap().unwrap().len(), 1);
+        fails_with(&dir, "plain", "other");
+        assert_eq!(backend.ssh_keys(&id), Err(Error::Other("m".into())));
+        assert_eq!(asked(&dir), "keys keys");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

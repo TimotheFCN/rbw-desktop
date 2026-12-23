@@ -154,9 +154,9 @@ last window and opening it again from the tray, the lock timeout, the SSH
 agent set up and removed with the vault staying unlocked, sign out, which
 keeps the account, its settings and its SSH agent (without keys to offer),
 signing in to it again by adding it, removing it, which one signed in to
-while the question waits isn't, an entry
-on the server that nobody can open, which the sidebar says is missing, the
-server gone while the vault turns three days old, then back, and
+while the question waits isn't, an SSH key
+on the server that nobody can open, which the sidebar says is missing and
+the SSH agent's page leaves out, the server gone while the vault turns three days old, then back, and
 Quit from the tray. Each step is
 checked with the `rbw` command line in the same `HOME`, or the clipboard
 with `xclip`, and screenshotted to `target/shots/e2e/NN-step.png`. A stand-in `systemctl` first on `PATH`

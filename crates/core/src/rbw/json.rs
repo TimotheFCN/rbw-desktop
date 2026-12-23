@@ -200,7 +200,7 @@ fn kind(ty: u8) -> Option<ItemKind> {
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WithLeftOutJson {
-    items: Vec<ItemJson>,
+    pub items: Vec<ItemJson>,
     /// The entries that rbw can't show; how many there are is enough.
     left_out: Vec<serde::de::IgnoredAny>,
 }

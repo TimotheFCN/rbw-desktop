@@ -678,9 +678,10 @@ until_true "[[ \$(query 'len(j)' '' profiles --json) == 1 ]]" || true
 until_true "! alert_waits" || true
 step removed "[[ \$(query 'len(j)' '' profiles --json) == 1 && ! -e $XDG_CONFIG_HOME/rbw && ! -e $units/rbw-agent.service ]]"
 
-# An entry that nobody can open, put on the server with the token rbw keeps:
+# An SSH key that nobody can open, put on the server with the token rbw keeps:
 # the vault still shows its items, and says over the account that one is
-# missing, until the entry is gone from the server.
+# missing, until the key is gone from the server. The SSH agent's page shows
+# the other key.
 damaged_entry() {
 	python3 -I - "$XDG_CACHE_HOME/rbw-$profile" "$server" "$@" <<'PY'
 import base64, json, pathlib, sys, urllib.request
@@ -700,7 +701,8 @@ if method == "DELETE":
     call(method, path)
 else:
     account = call("GET", "/api/accounts/profile")["id"]
-    entry = {"type": 2, "name": name, "secureNote": {"type": 0}, "encryptedFor": account}
+    key = {"privateKey": name, "publicKey": name, "keyFingerprint": name}
+    entry = {"type": 5, "name": name, "sshKey": key, "encryptedFor": account}
     print(call(method, path, entry)["id"])
 PY
 }
@@ -713,9 +715,20 @@ sync_until() {
 cli "$profile" sync
 until_true "! sidebar_shows 95 30" || true
 damaged=$(damaged_entry POST /api/ciphers)
-beside=$(echo '{"type":2,"name":"E2E beside it"}' | query 'j["id"]' "$profile" item create)
+ssh-keygen -q -t ed25519 -N '' -C '' -f "$home/key"
+beside=$(python3 -I -c 'import json, sys; print(json.dumps({"type": 5, "name": "E2E beside it", "sshKey": {"privateKey": sys.stdin.read()}}))' \
+	<"$home/key" | query 'j["id"]' "$profile" item create)
 sync_until "[[ \$(left_out) == 1 ]] && sidebar_shows 95 30" || true
 step left-out "[[ \$(left_out) == 1 ]] && sidebar_shows 95 30 && shows 235 60 200 30"
+keys ctrl+comma
+main=$window
+x11_window '^(Settings|Preferences)$' 10
+sleep 1
+settings_page 2
+step ssh-page-without-the-damaged-key "! cli '$profile' item list --type ssh-key >/dev/null 2>&1 && ! grep -q 'backend error: rbw item list' '$work/app.log'"
+keys ctrl+w
+window=$main
+xdotool windowfocus --sync "$window"
 damaged_entry DELETE "/api/ciphers/$damaged" >/dev/null
 cli "$profile" item delete -- "$beside" >/dev/null
 sync_until "[[ \$(left_out) == 0 ]] && ! sidebar_shows 95 30" || true

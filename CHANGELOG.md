@@ -58,6 +58,8 @@
   the star failed, the sheet stayed open with the item already saved, and
   Save again created a second one. An edit and its star are saved at once
   too, so the star is no longer lost when the app then fails to sync.
+* One damaged SSH key no longer keeps Settings, SSH Agent from showing the
+  others and from setting up the agent.
 * The SSH agent signs with ECDSA keys, and no longer offers security keys
   (`sk-` types) kept in the vault, which it can't sign with.
 * An SSO login that the browser never finishes gives up after 10 minutes.
