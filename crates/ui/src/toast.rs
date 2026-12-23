@@ -16,6 +16,10 @@ use crate::theme::ActiveTheme;
 
 const VISIBLE_FOR: Duration = Duration::from_secs(4);
 
+/// How long each character stays at least: a server's reason takes longer to
+/// read than a sentence of the app's.
+const READING: Duration = Duration::from_millis(60);
+
 #[derive(Default)]
 pub struct ToastSlot {
     message: Option<SharedString>,
@@ -32,11 +36,13 @@ impl ToastSlot {
         slot: fn(&mut V) -> &mut ToastSlot,
         cx: &mut Context<V>,
     ) {
-        self.message = Some(message.into());
+        let message = message.into();
+        let time = VISIBLE_FOR.max(READING * message.chars().count() as u32);
+        self.message = Some(message);
         self.open = true;
         // Replacing the task cancels the previous message's timer.
         self._hide = Some(cx.spawn(async move |view, cx| {
-            cx.background_executor().timer(VISIBLE_FOR).await;
+            cx.background_executor().timer(time).await;
             view.update(cx, |view, cx| {
                 slot(view).open = false;
                 cx.notify();
@@ -61,13 +67,17 @@ impl ToastSlot {
                 .bottom(px(16.) + px(10.) * p)
                 .left_0()
                 .right_0()
+                .px(px(16.))
                 .flex()
                 .justify_center()
                 .child(
                     div()
+                        .max_w(px(420.))
                         .px(px(16.))
                         .py(px(9.))
-                        .rounded_full()
+                        // The ends of a line are round, and a longer
+                        // message has the same corners.
+                        .rounded(px(18.))
                         .bg(colors.text)
                         .text_color(colors.window)
                         .opacity(p)

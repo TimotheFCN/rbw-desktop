@@ -19,7 +19,10 @@ states, in the vault:
   add-field      its Add Field menu
   folder-menu    the sheet's folder menu
   new-folder     a folder being created from it
+  save-refused   the server refused the new item, and says why
+  attachments    files were added to an item while it was saved
   delete         asking before deleting the selected item
+  delete-refused the server refused to delete it
   accounts       the account menu
   sign-out       asking before signing out
   remove         asking before removing the account just signed out of
@@ -31,6 +34,7 @@ states, in the vault:
   reprompt-wrong a wrong master password for it
   no-icons       the vault with website icons off
   generator      the password generator's popover
+  left-out       items that can't be shown, said in the sidebar
   sync-stopped   the vault not synced for three days
 
 locking and signing in:
@@ -44,6 +48,7 @@ locking and signing in:
   self-hosted    a self-hosted server chosen
   password       the master password step
   sign-in-wrong  a wrong master password
+  sign-in-refused the server refused it, and says why
   offline        the server can't be reached
   wrong-server   a self-hosted address with no Bitwarden server, back at it
   two-step       the two-step login code step
@@ -169,8 +174,12 @@ first-run | self-hosted | password | sign-in-wrong | two-step | email-code | new
 	state_demo=first-run
 	;;
 offline) state_demo=first-run,offline ;;
+save-refused | delete-refused) state_demo=unlocked,refused ;;
+sign-in-refused) state_demo=first-run,refused ;;
 wrong-server) state_demo=first-run ;;
 other-rbw) state_demo=unlocked,other-rbw ;;
+left-out) state_demo=unlocked,left-out ;;
+attachments) state_demo=unlocked,attachments ;;
 sync-stopped | settings-sync) state_demo=unlocked,sync-stopped ;;
 login-ended) state_demo=login-ended ;;
 settings-cli-on) state_demo=unlocked,cli-on ;;
@@ -240,7 +249,7 @@ act() {
 	local footer_x=60 footer_y=$((height - 7 - 19))
 	case $state in
 	vault | gallery | lock | lock-touch-id | first-run | signed-out | no-rbw | old-rbw | no-icons) ;;
-	other-rbw | sync-stopped | login-ended) ;;
+	other-rbw | left-out | sync-stopped | login-ended) ;;
 	panel | panel-locked | panel-touch-id | panel-signed-out) ;;
 	panel-search) xdotool type --delay 60 git ;;
 	panel-copied) xdotool key Return ;;
@@ -285,6 +294,8 @@ act() {
 	# The eye of the second field, the password.
 	revealed) click $((width - 62)) $((toolbar + 2 + 56 + 4 + 10 + 51 + 25)) ;;
 	sheet) xdotool key ctrl+n ;;
+	save-refused) xdotool key ctrl+n sleep 0.4 type --delay 40 Notebook && xdotool key ctrl+s sleep 0.6 ;;
+	attachments) xdotool key ctrl+e sleep 0.6 type --delay 40 " 2" && xdotool key ctrl+s sleep 0.6 ;;
 	generator) xdotool key ctrl+shift+g ;;
 	# Name, Username, Password, its Generate and Options buttons, Website,
 	# then Folder.
@@ -299,6 +310,8 @@ act() {
 		xdotool sleep 0.4 type --delay 60 Travel
 		;;
 	delete) xdotool key ctrl+BackSpace ;;
+	# Cancel has the keyboard; the button that deletes comes after it.
+	delete-refused) xdotool key ctrl+BackSpace sleep 0.4 key Tab Return sleep 0.4 ;;
 	accounts) click "$footer_x" "$footer_y" ;;
 	# Up from the menu goes round to its last items.
 	sign-out) click "$footer_x" "$footer_y" && xdotool sleep 0.4 key Up Return ;;
@@ -328,7 +341,7 @@ act() {
 		xdotool type --delay 40 alex@example.org && xdotool key Return sleep 0.4
 		xdotool type --delay 40 demo && xdotool key Return sleep 0.6
 		;;
-	offline)
+	offline | sign-in-refused)
 		xdotool type --delay 40 alex@example.org && xdotool key Return sleep 0.4
 		xdotool type --delay 40 demo && xdotool key Return sleep 0.4
 		;;

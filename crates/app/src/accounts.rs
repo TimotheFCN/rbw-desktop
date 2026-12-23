@@ -459,8 +459,8 @@ fn run(
         cx.update(|cx| {
             end(&id, cx);
             let problem = match &result {
-                Ok(not_done) => *not_done,
-                Err(error) => Some(backend::describe(error)),
+                Ok(not_done) => not_done.map(Into::into),
+                Err(error) => Some(backend::explain(error)),
             };
             if let Some(problem) = problem {
                 window

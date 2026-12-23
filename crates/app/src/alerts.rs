@@ -1,13 +1,14 @@
 //! Asking before something that can't be undone, and saying briefly that
 //! something happened, in whichever window asked. Each window view keeps
 //! its [`Alerts`] and draws them as its last child; any view in the window
-//! reaches them through [`confirm`] and [`toast`].
+//! reaches them through [`confirm`], [`notice`] and [`toast`].
 
 use std::collections::HashMap;
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Global, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, WeakEntity, Window, WindowId, div, px,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, WeakEntity, Window,
+    WindowId, div, px,
 };
 use rbw_desktop_ui::{ConfirmDialog, ConfirmEvent, Confirmation, SheetSlot, ToastSlot};
 
@@ -61,15 +62,14 @@ impl Alerts {
         cx.notify();
     }
 
-    fn confirm(
+    fn present(
         &mut self,
-        confirmation: Confirmation,
+        dialog: Entity<ConfirmDialog>,
         still: impl Fn(&App) -> bool + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Window, &mut App) + 'static,
     ) {
-        let dialog = cx.new(|cx| ConfirmDialog::new(confirmation, cx));
         let mut then = Some(then);
         self._dialog_events =
             Some(
@@ -141,8 +141,22 @@ pub fn confirm_while(
             return;
         }
         if let Some(alerts) = Alerts::of(window, cx) {
+            let dialog = cx.new(|cx| ConfirmDialog::new(confirmation, cx));
             alerts.update(cx, |alerts, cx| {
-                alerts.confirm(confirmation, still, window, cx, then)
+                alerts.present(dialog, still, window, cx, then)
+            });
+        }
+    });
+}
+
+/// Says something that must be read, from any view in a window: it stays
+/// until it is answered, where a [`toast`] could leave unseen.
+pub fn notice(title: &'static str, message: &'static str, window: &mut Window, cx: &mut App) {
+    window.defer(cx, move |window, cx| {
+        if let Some(alerts) = Alerts::of(window, cx) {
+            let dialog = cx.new(|cx| ConfirmDialog::notice(title, message, cx));
+            alerts.update(cx, |alerts, cx| {
+                alerts.present(dialog, |_| true, window, cx, |_, _| {})
             });
         }
     });
@@ -150,7 +164,7 @@ pub fn confirm_while(
 
 /// Says briefly at the bottom of the window that something happened, such
 /// as a failure in the background, from any view in a window.
-pub fn toast(message: &'static str, window: &mut Window, cx: &mut App) {
+pub fn toast(message: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
     if let Some(alerts) = Alerts::of(window, cx) {
         alerts.update(cx, |alerts, cx| {
             alerts

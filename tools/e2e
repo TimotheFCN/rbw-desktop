@@ -45,6 +45,7 @@ export PATH="$HOME/.cargo/bin:$PATH" CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-8}
 source "$root/tools/lib/rbw-ng.sh"
 rbw_ng_checkout
 if ((build)); then
+	rbw_ng_forget_other_checkout
 	CARGO_TARGET_DIR=$RBW_NG_TARGET_DIR cargo build --quiet --locked --release --bins \
 		--manifest-path "$RBW_NG/Cargo.toml"
 	cargo build --quiet --manifest-path "$root/Cargo.toml" -p rbw-desktop
@@ -255,7 +256,7 @@ unlocked() { query 'j["status"]' '' status --json | grep -qx unlocked; }
 signed_out() { query 'j["status"], j["lastSync"], j.get("syncError")' '' status --json | grep -qx 'unauthenticated None None'; }
 
 x11_tray
-RUST_BACKTRACE=1 x11_launch "$app"
+RUST_BACKTRACE=1 RUST_LOG=${RUST_LOG:-warn} x11_launch "$app"
 x11_window '^Vault$'
 sleep 1.5
 
@@ -338,6 +339,37 @@ step edited-notes "raw 'j[\"notes\"] == \"first line\\nsecond line\"' | grep -qx
 check edited-websites "raw '[u[\"uri\"] for u in j[\"data\"][\"uris\"]] == [\"e2e.example\"]' | grep -qx True"
 check edited-fields "raw '[(f[\"name\"], f[\"value\"]) for f in j[\"fields\"]] == [(\"Member\", \"4471\")]' | grep -qx True"
 check edit-kept-the-password "[[ -n \$(raw 'j[\"data\"][\"password\"]') ]]"
+# A new favourite whose notes the server refuses: it says why, and the sheet, still open,
+# quotes it over its buttons on two lines, where the app's own sentence takes one.
+keys ctrl+n
+sleep 0.5
+type_text "E2E refused"
+# The kinds, the username, the password and its buttons, the website.
+keys Tab Tab Tab Tab Tab Tab Tab Tab
+printf 'recovery codes %.0s' {1..600} | xclip -selection clipboard
+keys ctrl+v
+sleep 0.5
+# Add Field, the folder, the star, then back to the notes.
+keys Tab Tab Tab space shift+Tab shift+Tab shift+Tab
+keys ctrl+Return
+# Whether there is red text from so many points from the window's bottom,
+# on one line.
+red_line() {
+	x11_geometry
+	[[ $(import -window root -crop "$((300 * scale))x$((14 * scale))+$((win_x + (frame + 200) * scale))+$((win_y + win_h - (frame + $1) * scale))" \
+		+repage -format '%[fx:mean.r-mean.g>0.03]' info:) == 1 ]]
+}
+until_true "red_line 86" || true
+step save-refused "red_line 86 && red_line 68 && grep -q 'api request returned error: 400: .*maximum' '$work/app.log'"
+check refused-not-created "query 'all(i[\"name\"] != \"E2E refused\" for i in j)' '' item list | grep -qx True"
+# With shorter notes, Save again creates it, once, with its star.
+keys ctrl+a
+type_text "short"
+keys ctrl+Return
+refused='[i["favorite"] for i in j if i["name"] == "E2E refused"]'
+until_true "query '$refused' '' item list | grep -q True" || true
+step saved-with-its-star "query '$refused' '' item list | grep -Fqx '[True]'"
+cli '' item delete -- "$(query '[i["id"] for i in j if i["name"] == "E2E refused"][0]' '' item list)" >/dev/null
 # The list keeps the selection; its menu: Copy Username, Copy Password,
 # then Add to Favorites.
 x11_click $((sidebar + list + 100)) $((toolbar + 300))
@@ -645,6 +677,62 @@ keys Tab Return
 until_true "[[ \$(query 'len(j)' '' profiles --json) == 1 ]]" || true
 until_true "! alert_waits" || true
 step removed "[[ \$(query 'len(j)' '' profiles --json) == 1 && ! -e $XDG_CONFIG_HOME/rbw && ! -e $units/rbw-agent.service ]]"
+
+# An SSH key that nobody can open, put on the server with the token rbw keeps:
+# the vault still shows its items, and says over the account that one is
+# missing, until the key is gone from the server. The SSH agent's page shows
+# the other key.
+damaged_entry() {
+	python3 -I - "$XDG_CACHE_HOME/rbw-$profile" "$server" "$@" <<'PY'
+import base64, json, pathlib, sys, urllib.request
+cache, server, method, path = sys.argv[1:]
+(db,) = pathlib.Path(cache).glob("*.json")
+zeros = lambda count: base64.b64encode(bytes(count)).decode()
+name = f"2.{zeros(16)}|{zeros(16)}|{zeros(32)}"
+def call(method, path, body=None):
+    request = urllib.request.Request(
+        server + path, method=method, data=json.dumps(body).encode() if body else None,
+        headers={"Content-Type": "application/json",
+                 "Authorization": "Bearer " + json.loads(db.read_text())["access_token"]})
+    with urllib.request.urlopen(request) as response:
+        answer = response.read()
+    return json.loads(answer) if answer else {}
+if method == "DELETE":
+    call(method, path)
+else:
+    account = call("GET", "/api/accounts/profile")["id"]
+    key = {"privateKey": name, "publicKey": name, "keyFingerprint": name}
+    entry = {"type": 5, "name": name, "sshKey": key, "encryptedFor": account}
+    print(call(method, path, entry)["id"])
+PY
+}
+left_out() { query 'len(j["leftOut"])' "$profile" item list --with-left-out; }
+# Sync Now while the app syncs waits for that sync, which may have asked the
+# server too early to find what changed: then it's asked once more.
+sync_until() {
+	for _ in 1 2 3; do keys ctrl+r; until_true "$1" && return 0; done
+}
+cli "$profile" sync
+until_true "! sidebar_shows 95 30" || true
+damaged=$(damaged_entry POST /api/ciphers)
+ssh-keygen -q -t ed25519 -N '' -C '' -f "$home/key"
+beside=$(python3 -I -c 'import json, sys; print(json.dumps({"type": 5, "name": "E2E beside it", "sshKey": {"privateKey": sys.stdin.read()}}))' \
+	<"$home/key" | query 'j["id"]' "$profile" item create)
+sync_until "[[ \$(left_out) == 1 ]] && sidebar_shows 95 30" || true
+step left-out "[[ \$(left_out) == 1 ]] && sidebar_shows 95 30 && shows 235 60 200 30"
+keys ctrl+comma
+main=$window
+x11_window '^(Settings|Preferences)$' 10
+sleep 1
+settings_page 2
+step ssh-page-without-the-damaged-key "! cli '$profile' item list --type ssh-key >/dev/null 2>&1 && ! grep -q 'backend error: rbw item list' '$work/app.log'"
+keys ctrl+w
+window=$main
+xdotool windowfocus --sync "$window"
+damaged_entry DELETE "/api/ciphers/$damaged" >/dev/null
+cli "$profile" item delete -- "$beside" >/dev/null
+sync_until "[[ \$(left_out) == 0 ]] && ! sidebar_shows 95 30" || true
+step left-out-no-more "[[ \$(left_out) == 0 ]] && ! sidebar_shows 95 30"
 
 # The server goes away, and the second account's vault is made to look three
 # days old. Half a minute later the app tries another sync by itself, then

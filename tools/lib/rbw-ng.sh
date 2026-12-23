@@ -55,6 +55,31 @@ rbw_ng_checkout() {
 	RBW_NG_TARGET_DIR=${RBW_NG_TARGET_DIR:-$root/target/rbw-ng}
 }
 
+# Call it before building the checkout. Cargo tells a package's builds apart
+# by version, and stale from fresh by the time of its sources, not by where
+# they are: another checkout of the same version, last changed before the
+# last build, would pass for built already. So when another one built in
+# RBW_NG_TARGET_DIR last, rbw-ng itself is built again; its dependencies
+# stay.
+rbw_ng_forget_other_checkout() {
+	local stamp=$RBW_NG_TARGET_DIR/checkout dir
+	# its own target folder has only its own builds
+	[[ $RBW_NG_TARGET_DIR == "$RBW_NG"/* ]] && return
+	[[ $(cat "$stamp" 2>/dev/null) == "$RBW_NG" ]] && return
+	local clean=(cargo clean --release --package rbw-ng --target-dir "$RBW_NG_TARGET_DIR"
+		--manifest-path "$RBW_NG/Cargo.toml")
+	# Cargo cleans only a folder with this mark, which it leaves in those it
+	# makes itself, not in one that is there already.
+	mkdir -p "$RBW_NG_TARGET_DIR"
+	[[ -e $RBW_NG_TARGET_DIR/CACHEDIR.TAG ]] ||
+		echo "Signature: 8a477f597d28d172789f06886806bc55" >"$RBW_NG_TARGET_DIR/CACHEDIR.TAG"
+	"${clean[@]}"
+	for dir in "$RBW_NG_TARGET_DIR"/*-*-*/; do
+		[[ -d $dir ]] && "${clean[@]}" --target "$(basename "$dir")"
+	done
+	echo "$RBW_NG" >"$stamp"
+}
+
 # Makes a bare, treeless clone of rbw-ng's branches and tags in a new
 # folder, which it prints: enough to compare commits, cheaply.
 rbw_ng_history() {

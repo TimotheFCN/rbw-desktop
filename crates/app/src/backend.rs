@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use gpui::{App, AppContext as _, Context, Global, Task, Window};
+use gpui::{App, AppContext as _, Context, Global, SharedString, Task, Window};
 use rbw_desktop_core::{Backend, Error, RbwBackend, Result};
 
 use crate::demo;
@@ -194,11 +194,12 @@ impl<T> From<Result<T>> for Load<T> {
 }
 
 /// A sentence for people about what went wrong. The errors' own `Display`
-/// text is for logs.
+/// text is for logs. Where the person just asked for something and there is
+/// room, [`explain`] says more.
 pub fn describe(error: &Error) -> &'static str {
     if matches!(
         error,
-        Error::InvalidItem(_) | Error::Server(_) | Error::VaultNotDeleted(_) | Error::Other(_)
+        Error::InvalidItem(_) | Error::Server { .. } | Error::VaultNotDeleted(_) | Error::Other(_)
     ) {
         log_once(error);
     }
@@ -216,9 +217,14 @@ pub fn describe(error: &Error) -> &'static str {
         Error::NotFound => "This item no longer exists.",
         Error::Conflict => "The item changed on another device. Sync, then try again.",
         Error::SavedNotSynced => "The change was saved. It shows after the next sync.",
+        Error::AttachmentsAtRisk => {
+            "Files were added to this item on another device while you were saving it, and they \
+             may no longer open. Before you delete anything, check the item and its attachments \
+             in the web vault or another Bitwarden app."
+        }
         Error::ReadOnly => "This item can't be changed.",
         Error::InvalidItem(_) => "Some details of the item aren't valid.",
-        Error::Server(_) => "The server refused the request.",
+        Error::Server { .. } => "The server refused the request.",
         Error::VaultNotDeleted(_) => {
             "Signed out, but part of the vault couldn't be deleted from this computer."
         }
@@ -230,6 +236,42 @@ pub fn describe(error: &Error) -> &'static str {
             "Something went wrong."
         }
     }
+}
+
+/// [`describe`], with the server's own reason when it refused what the
+/// person asked for, such as notes that are too long: only the server knows
+/// what to change.
+pub fn explain(error: &Error) -> SharedString {
+    let sentence = describe(error);
+    match error {
+        Error::Server {
+            reason: Some(reason),
+            ..
+        } => format!("{sentence} It says: {}", quoted(reason)).into(),
+        _ => sentence.into(),
+    }
+}
+
+/// Someone else's words, on one line between quotation marks. They stay
+/// inside: a mark of their own becomes a plain one, so that nothing after
+/// it reads as the app's words, and what is too long is cut before the
+/// closing mark. The log has the whole.
+fn quoted(words: &str) -> String {
+    const MAX: usize = 200;
+    let line = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut quote: String = line
+        .chars()
+        .take(MAX)
+        .map(|c| match c {
+            '“' | '”' | '„' | '‟' | '«' | '»' | '"' => '\'',
+            c => c,
+        })
+        .collect();
+    if line.chars().nth(MAX).is_some() {
+        quote.truncate(quote.trim_end().len());
+        quote.push('…');
+    }
+    format!("“{quote}”")
 }
 
 /// Logs what an error says that its sentence for people leaves out, such
@@ -249,6 +291,40 @@ fn log_once(error: &Error) {
 mod tests {
     use super::*;
 
+    fn refusal(reason: Option<&str>) -> Error {
+        Error::Server {
+            message: "rbw item create: api request returned error: 400".into(),
+            reason: reason.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn a_refusal_says_why_in_the_servers_words() {
+        assert_eq!(
+            explain(&refusal(Some("The field Notes is too long."))),
+            "The server refused the request. It says: “The field Notes is too long.”"
+        );
+        // without a reason, and for other errors, the sentence alone
+        assert_eq!(explain(&refusal(None)), describe(&refusal(None)));
+        assert_eq!(explain(&Error::Offline), describe(&Error::Offline));
+        // rbw's own text never shows
+        assert!(!explain(&refusal(Some("No."))).contains("api request"));
+    }
+
+    #[test]
+    fn a_servers_words_stay_between_the_marks() {
+        assert_eq!(
+            quoted("No.”\n\nEnter \"it\" again"),
+            "“No.' Enter 'it' again”"
+        );
+        assert_eq!(quoted(&"é".repeat(200)), format!("“{}”", "é".repeat(200)));
+        assert_eq!(quoted(&"é".repeat(201)), format!("“{}…”", "é".repeat(200)));
+        assert_eq!(
+            quoted(&format!("{} b", "a".repeat(199))),
+            format!("“{}…”", "a".repeat(199))
+        );
+    }
+
     #[test]
     fn each_error_people_meet_has_its_sentence() {
         let generic = describe(&Error::Other(String::new()));
@@ -266,9 +342,10 @@ mod tests {
             Error::VaultNotDeleted(String::new()),
             Error::Conflict,
             Error::SavedNotSynced,
+            Error::AttachmentsAtRisk,
             Error::ReadOnly,
             Error::InvalidItem(String::new()),
-            Error::Server(String::new()),
+            refusal(None),
             Error::PasswordRequired,
             Error::RepromptRequired,
         ];

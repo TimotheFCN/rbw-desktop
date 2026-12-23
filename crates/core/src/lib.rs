@@ -40,7 +40,7 @@ pub use generator::{CharacterClasses, Characters, GeneratorOptions, Strength};
 pub use icon::{IconFormat, WebsiteIcon, host_from_uri};
 pub use item::{
     Card, CustomField, FieldValue, Folder, FolderId, Identity, Item, ItemContent, ItemData, ItemId,
-    ItemKind, ItemSummary, Login, Revision, SshKey, UriMatch, VerificationCode, Website,
+    ItemKind, ItemList, ItemSummary, Login, Revision, SshKey, UriMatch, VerificationCode, Website,
 };
 pub use rbw::{RBW_ENV, REQUIRED_RBW, RbwBackend, session_dir};
 pub use secret::Secret;
@@ -126,7 +126,15 @@ pub trait Backend: Send + Sync {
     /// also syncs on its own.
     fn sync(&self, account: &AccountId) -> Result<()>;
 
-    fn items(&self, account: &AccountId) -> Result<Vec<ItemSummary>>;
+    /// The vault's items, from the local copy. It waits for the server only
+    /// when the local copy can't be listed without it.
+    fn items(&self, account: &AccountId) -> Result<ItemList>;
+
+    /// [`ItemList::left_out`] when [`Backend::items`] couldn't say it: how
+    /// many items the vault has that `items` doesn't list. It can sync the
+    /// vault first, so it can take as long as [`Backend::sync`] and fail as
+    /// it does.
+    fn left_out(&self, account: &AccountId) -> Result<usize>;
 
     /// The item with its secrets. Fails with [`Error::RepromptRequired`] for
     /// an item that asks for the master password again and isn't unlocked.
@@ -152,24 +160,39 @@ pub trait Backend: Send + Sync {
     /// [`Error::WrongPassword`].
     fn unlock_item(&self, account: &AccountId, item: &ItemId, password: &Secret) -> Result<()>;
 
-    /// Fails with [`Error::SavedNotSynced`] when the server saved the item
-    /// but the local copy couldn't be refreshed: creating it again would
-    /// make a second one.
-    fn create_item(&self, account: &AccountId, data: &ItemData) -> Result<ItemSummary>;
+    /// The item and whether it is a favourite are saved at once, so that a
+    /// failure never leaves an item to be created again. Fails with
+    /// [`Error::SavedNotSynced`] when the server saved the item but the
+    /// local copy couldn't be refreshed: creating it again would make a
+    /// second one.
+    fn create_item(
+        &self,
+        account: &AccountId,
+        data: &ItemData,
+        favorite: bool,
+    ) -> Result<ItemSummary>;
 
-    /// Replaces the item's data. Fails with [`Error::Conflict`] if the item
+    /// Replaces the item's data and, with `favorite`, marks or unmarks it as
+    /// a favourite at once, so that one is never saved without the other.
+    /// With `None` that stays as it is. Fails with [`Error::Conflict`] if the item
     /// changed on the server since `data` was read ([`ItemData::revision`]),
     /// or since the last sync for data without a revision, and also when
     /// rbw has no revision for it before its first sync with rbw-ng 1.19.
     /// Fails with [`Error::SavedNotSynced`] as [`Backend::create_item`]
-    /// does.
-    fn edit_item(&self, account: &AccountId, item: &ItemId, data: &ItemData)
-    -> Result<ItemSummary>;
+    /// does, and with [`Error::AttachmentsAtRisk`] when attachments added
+    /// meanwhile may be lost.
+    fn edit_item(
+        &self,
+        account: &AccountId,
+        item: &ItemId,
+        data: &ItemData,
+        favorite: Option<bool>,
+    ) -> Result<ItemSummary>;
 
     /// Moves the item to the trash.
     fn delete_item(&self, account: &AccountId, item: &ItemId) -> Result<()>;
 
-    /// Marks or unmarks the item as a favourite. It sends no secrets and
+    /// Marks or unmarks the item as a favourite, and nothing else. It sends no secrets and
     /// works for read-only items too: favourites belong to the account.
     fn set_favorite(&self, account: &AccountId, item: &ItemId, favorite: bool) -> Result<()>;
 

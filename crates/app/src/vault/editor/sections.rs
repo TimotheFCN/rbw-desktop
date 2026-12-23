@@ -859,9 +859,21 @@ impl ItemEditor {
                     point(px(0.), px(6.)),
                 ))
             })
+            // Over the buttons, with the sheet's width: a server's reason can
+            // take a few lines.
+            .child(div().flex_none().child(motion::grow(
+                "editor-problem",
+                div().children(self.problem.clone().map(|problem| {
+                    div()
+                        .pt(px(14.))
+                        .px(px(13.))
+                        .child(field_error(problem, cx))
+                })),
+            )))
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(px(8.))
                     .pt(px(14.))
@@ -872,12 +884,7 @@ impl ItemEditor {
                             ),
                         )
                     })
-                    .child(
-                        div()
-                            .flex_1()
-                            .px(px(4.))
-                            .children(self.problem.map(|problem| field_error(problem, cx))),
-                    )
+                    .child(div().flex_1())
                     .child(button("cancel").label("Cancel").on_click(
                         cx.listener(|this, _, window, cx| this.cancel(&Cancel, window, cx)),
                     ))

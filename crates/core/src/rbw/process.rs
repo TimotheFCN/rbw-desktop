@@ -460,6 +460,11 @@ impl Version {
             .is_some_and(|numbers| Some(numbers) >= self::numbers(REQUIRED_RBW))
     }
 
+    /// Whether this is rbw-ng `release` or a later one.
+    pub fn since(&self, release: [u64; 3]) -> bool {
+        self.numbers.is_some_and(|numbers| numbers >= release)
+    }
+
     /// rbw-ng's version number; `None` for another program.
     pub fn rbw_ng(&self) -> Option<&str> {
         self.numbers.map(|_| self.text.as_str())
@@ -578,14 +583,47 @@ pub fn error_from(error: JsonError) -> Error {
         // knows, as when a sync changes the item during the command (rbw-ng
         // after 1.20): a sync fixes it, as for a conflict
         "stale_value" => Error::Conflict,
+        "local_state" if attachments_at_risk(&error.message) => Error::AttachmentsAtRisk,
         "local_state" => Error::SavedNotSynced,
         "forbidden" => Error::ReadOnly,
         "invalid_input" => Error::InvalidItem(error.message),
         "network" => Error::Offline,
         "wrong_server" => Error::WrongServer,
-        "server" => Error::Server(error.message),
+        "server" => Error::Server {
+            reason: refusal_reason(&error.message),
+            message: error.message,
+        },
         _ => Error::Other(error.message),
     }
+}
+
+/// Whether an edit left attachments that may no longer open. rbw-ng 1.23
+/// has no code of its own for it, so its message is the one thing that
+/// tells it from an ordinary `local_state`, which any other wording stays.
+fn attachments_at_risk(message: &str) -> bool {
+    [
+        "the entry was saved, but attachments that were added elsewhere at the same moment \
+         can't be opened anymore (",
+        "attachments were added elsewhere while the entry was edited (",
+    ]
+    .iter()
+    .any(|start| {
+        message
+            .strip_prefix("rbw item edit: ")
+            .is_some_and(|message| message.starts_with(start))
+    })
+}
+
+/// The server's own words in the message of a request it refused, which
+/// rbw-ng 1.23 and later end with them: `rbw item create: api request
+/// returned error: 400: The field Notes…`. `None` without any, and for the
+/// messages of other shapes, which are rbw's.
+fn refusal_reason(message: &str) -> Option<String> {
+    let (_, answer) = message.split_once("api request returned error: ")?;
+    let (status, reason) = answer.split_once(": ")?;
+    let reason = reason.trim();
+    let is_status = status.len() == 3 && status.bytes().all(|b| b.is_ascii_digit());
+    (is_status && !reason.is_empty()).then(|| reason.to_string())
 }
 
 pub fn method_id(method: TwoStepMethod) -> u8 {
@@ -620,7 +658,10 @@ mod tests {
         );
         assert_eq!(
             error_from(r#"{"code":"server","status":500,"message":"rbw sync: 500"}"#),
-            Error::Server("rbw sync: 500".into())
+            Error::Server {
+                message: "rbw sync: 500".into(),
+                reason: None
+            }
         );
         assert_eq!(
             error_from(r#"{"code":"registration_required","message":"m"}"#),
@@ -654,6 +695,79 @@ mod tests {
             error_from("error: unexpected argument\n"),
             Error::Other("error: unexpected argument".into())
         );
+    }
+
+    #[test]
+    fn attachments_at_risk_are_told_from_an_unfinished_save() {
+        let error = |message: &str| {
+            let json = serde_json::json!({ "code": "local_state", "message": message });
+            error_from(&json.to_string())
+        };
+        // as rbw-ng 1.23.0 says them, with why at the end
+        for message in [
+            "rbw item edit: the entry was saved, but attachments that were added elsewhere at \
+             the same moment can't be opened anymore (\"a1\", \"b2\"): attach their files \
+             again, and remove these: api request returned error: 500",
+            "rbw item edit: attachments were added elsewhere while the entry was edited \
+             (\"a1\"), and rbw can't tell whether the edit was kept, nor whether they can \
+             still be opened: run `rbw sync`, look at the entry and try to download them before \
+             you remove anything: error making api request",
+        ] {
+            assert_eq!(error(message), Error::AttachmentsAtRisk, "{message}");
+        }
+        // anything else is what it was
+        for message in [
+            "rbw item edit: the server accepted the change, but reading its response failed; \
+             run `rbw sync` and do not retry the change: error making api request",
+            "rbw item create: the server accepted the change, but reading its response failed",
+            "rbw item edit: something about attachments",
+            "",
+        ] {
+            assert_eq!(error(message), Error::SavedNotSynced, "{message}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_gives_the_servers_reason_only() {
+        let reason = |message: &str| {
+            let json = serde_json::json!({ "code": "server", "message": message });
+            match error_from(&json.to_string()) {
+                // the log has it all
+                Error::Server {
+                    message: whole,
+                    reason,
+                } if whole == message => reason,
+                error => panic!("{error:?}"),
+            }
+        };
+        assert_eq!(
+            reason(
+                "rbw item create: api request returned error: 400: The field Notes exceeds \
+                 the maximum encrypted value length of 10000 characters."
+            )
+            .as_deref(),
+            Some("The field Notes exceeds the maximum encrypted value length of 10000 characters.")
+        );
+        // with what rbw was doing, and a reason with a colon of its own
+        assert_eq!(
+            reason(
+                "rbw sync: failed to sync database from server: api request returned error: \
+                 429: Trop de demandes: réessayez plus tard"
+            )
+            .as_deref(),
+            Some("Trop de demandes: réessayez plus tard")
+        );
+        for without in [
+            "rbw item create: api request returned error: 502",
+            "rbw item create: api request returned error: 400: ",
+            "rbw item create: api request returned error: nothing: known",
+            "rbw item create: error making api request: connection closed",
+            "rbw item list: the server's answer is larger than 512 MiB, the most that rbw reads",
+            "rbw login: device approval is rate limited; try again later",
+            "",
+        ] {
+            assert_eq!(reason(without), None, "{without}");
+        }
     }
 
     #[test]

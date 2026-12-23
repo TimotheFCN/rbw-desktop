@@ -25,6 +25,7 @@ version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -1)
 rbw_ng_build() {
 	local target targets=()
 	for target in "$@"; do targets+=(--target "$target"); done
+	rbw_ng_forget_other_checkout
 	CARGO_TARGET_DIR=$RBW_NG_TARGET_DIR cargo build --quiet --locked --release --bins \
 		--config 'profile.release.strip = true' "${targets[@]}" --manifest-path "$RBW_NG/Cargo.toml"
 }

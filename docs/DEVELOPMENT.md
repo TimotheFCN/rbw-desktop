@@ -26,7 +26,7 @@ installed, Settings says so next to it and the main window once
 
 `RBW_DESKTOP_DEMO`, set even empty, runs it on `FakeBackend` instead
 (`demo.rs`): without words both demo accounts start locked; `first-run`,
-`unlocked`, `signed-out`, `touch-id`, `touch-id-cancel`, `slow`, `offline`, `sync-stopped`,
+`unlocked`, `signed-out`, `touch-id`, `touch-id-cancel`, `slow`, `offline`, `refused`, `refused-long`, `left-out`, `attachments`, `sync-stopped`,
 `login-ended`, `no-rbw`, `old-rbw`, `other-rbw`, `cli-on`, `cli-off-path`, `no-icons`, `big`, `panel`, `settings`, `new-item` and the
 `ssh-*` words, comma-separated, reach the other states (`demo.rs` lists
 them); `panel` opens the menu bar panel alone, as a click on the item
@@ -124,6 +124,8 @@ tools/e2e --no-build
 
 Without `RBW_NG`, `tools/e2e` fetches the commit that `packaging/rbw-ng.env`
 pins into `target/rbw-ng-src`, once (see [AGENTS.md](../AGENTS.md)).
+Both build into `target/rbw-ng`, where going from one checkout to another
+builds rbw-ng itself again.
 Vaultwarden is the release pinned in `tools/e2e`; `VAULTWARDEN_IMAGE` names
 another, such as `vaultwarden/server:latest`, which the nightly canary runs.
 
@@ -138,7 +140,9 @@ shared items, some protected), runs the app on rbw with a private `HOME`,
 `XDG_RUNTIME_DIR` and no `SSH_AUTH_SOCK`, and drives it with keys and
 clicks: add an account on a self-hosted server, open, copy (pasted back
 into the search to check the clipboard), create, edit (the name, then
-notes on two lines, another website and a custom field), favourite, move,
+notes on two lines, another website and a custom field), an item with notes
+too long for the server, whose reason the sheet shows, then saved once with
+its star, favourite, move,
 delete, a protected item, a copied password cleared by locking, lock,
 unlock, a second account, switch, an SSO login up to its page (its
 address, copying it, and canceling, then closing the window, each of which
@@ -150,8 +154,9 @@ last window and opening it again from the tray, the lock timeout, the SSH
 agent set up and removed with the vault staying unlocked, sign out, which
 keeps the account, its settings and its SSH agent (without keys to offer),
 signing in to it again by adding it, removing it, which one signed in to
-while the question waits isn't, the
-server gone while the vault turns three days old, then back, and
+while the question waits isn't, an SSH key
+on the server that nobody can open, which the sidebar says is missing and
+the SSH agent's page leaves out, the server gone while the vault turns three days old, then back, and
 Quit from the tray. Each step is
 checked with the `rbw` command line in the same `HOME`, or the clipboard
 with `xclip`, and screenshotted to `target/shots/e2e/NN-step.png`. A stand-in `systemctl` first on `PATH`

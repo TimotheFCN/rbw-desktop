@@ -12,15 +12,28 @@
   to open or copy when no browser opens, and can be canceled.
 * A signed-out account can be removed from this computer, with its settings
   and its SSH agent, from Settings, Accounts or the account menu.
+* When the server refuses a sign-in or a change and says why, such as notes
+  that are too long, the app shows its reason. It only said "The server
+  refused the request."
+* When the vault holds items the app can't show, such as damaged ones, the
+  sidebar says how many, and to try the web vault.
+* When files were added to an item on another device while it was being
+  saved, and may no longer open, the app says to check them before deleting
+  anything.
 
 ### Changed
 
 * Sign Out keeps the account in the list, with its settings, and only
   removes its vault. It used to delete everything, also what only the
   command line can set, such as an organization's sign-in (SSO).
-* Bundles rbw-ng 1.22.1. With the command line tool turned on, a name that
-  matches both an entry of yours and one shared through an organization now
-  fails as ambiguous, where `rbw` could pick the shared one.
+* Bundles rbw-ng 1.23.0. SOCKS5 proxies work, from the usual variables
+  (`ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`). One of these that names a proxy
+  that can't be used now keeps the app from the server; it was ignored, and
+  the app connected without a proxy.
+* With the command line tool turned on, `rbw attachment` lists, downloads,
+  adds and removes attachments, and a name that matches both an entry of
+  yours and one shared through an organization now fails as ambiguous, where
+  `rbw` could pick the shared one.
 
 ### Fixed
 
@@ -39,7 +52,14 @@
   still being fetched or, when the app quits right after, the icons and the
   ids of the items used last.
 * One item in the encryption format of very old accounts no longer keeps
-  the whole vault from loading. That item is left out of the list.
+  the whole vault from loading, nor does a damaged one. That item is left
+  out of the list.
+* A new item marked as a favorite is saved with its star at once. When only
+  the star failed, the sheet stayed open with the item already saved, and
+  Save again created a second one. An edit and its star are saved at once
+  too, so the star is no longer lost when the app then fails to sync.
+* One damaged SSH key no longer keeps Settings, SSH Agent from showing the
+  others and from setting up the agent.
 * The SSH agent signs with ECDSA keys, and no longer offers security keys
   (`sk-` types) kept in the vault, which it can't sign with.
 * An SSO login that the browser never finishes gives up after 10 minutes.

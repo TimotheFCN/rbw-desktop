@@ -134,7 +134,8 @@ Two more things come with it. Turn them on in Settings if you want them.
 * **The command line.** General, Command line tool, puts the app's `rbw` on
   your `PATH`, at `/usr/local/bin/rbw` on macOS and `~/.local/bin/rbw` on
   Linux. `rbw get github` in a terminal then uses the same accounts and the
-  same unlocked vault as the app.
+  same unlocked vault as the app. It also does what the app doesn't yet,
+  such as attachments (`rbw attachment`).
 * **An SSH agent.** SSH Agent sets up rbw-ng's agent as a login service that
   serves the SSH keys in your vault to `ssh` and `git`. On macOS the page
   shows the line to add to `~/.ssh/config`. On Linux your session's

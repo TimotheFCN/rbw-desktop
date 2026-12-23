@@ -9,6 +9,8 @@ The backend of rbw-desktop: everything the interface asks of rbw, behind the
 
 Every method blocks, some on the network, so the interface calls them off its
 main thread. Errors are `Error` values, never text to parse.
+`Error::Server` has the server's own reason, when it gave one, apart from
+rbw's text for the log. Any server can write anything there.
 
 ## The interface
 
@@ -40,10 +42,10 @@ nothing of it.
 the profile: its settings, those only the command line sets among them, the
 device's id, so that the server doesn't take it for a new one at the next
 sign-in, and an SSH agent set up for it, which refuses every request until
-then, without asking for a password. `rbw purge` leaves what its agent was
-writing of the vault when it stopped, as during a sync: `sign_out` deletes
-that too, for this account's file alone, and fails with `VaultNotDeleted` if
-it can't, though the account is signed out by then. `remove_account` deletes
+then, without asking for a password. Before rbw-ng 1.23, `rbw purge` leaves
+what its agent was writing of the vault when it stopped, as during a sync:
+`sign_out` deletes that too, for this account's file alone, and fails with
+`VaultNotDeleted` if it can't, though the account is signed out by then. `remove_account` deletes
 all of it. It doesn't look at whether the account is signed in: ask `account`
 right before if that matters.
 
@@ -82,8 +84,13 @@ rbw-ng's `docs/scripting.md` says more.
 `ItemSummary::editable` and `Item::editable` say whether an item can be
 edited and deleted: items in read-only collections can't. Every item can be
 marked favourite and moved between folders, which change only what belongs to
-the account and send no secrets. Item kinds this version doesn't know are
-left out of the list.
+the account and send no secrets. Items that this version can't show, damaged
+or of a kind or format it doesn't know, aren't in the list;
+`ItemList::left_out` is how many, or `None` when `items` can't say without the
+server. `left_out` then finds out, syncing first if the vault's local copy is
+one that rbw-ng wrote before 1.23, and from then on `items` says it. When one
+damaged item keeps rbw's plain list from showing any, `items` asks for the
+list that leaves it out, which syncs such an older copy too.
 
 To edit an item, change a copy of its `Item::data`: it carries the version
 of the item it was read at (`ItemData::revision`), and `edit_item` fails with
@@ -157,9 +164,9 @@ The fake backend has knobs for the interface's states: `set_latency` and
 `set_latency_of` one `Operation`, `fail_next` and `fail` one `Operation`
 until `succeed`, `set_offline`, `set_touch_id`, `sign_out_now` and
 `unlock_now` an account, `stop_syncing` one, `set_sso_wait` for the browser
-of an email with `+sso@`, `set_ssh_supported` and `set_ssh_uses` for the
-SSH agent's states, `set_other_rbw` and `set_command_line_on_path`. A
-self-hosted address with
+of an email with `+sso@`, `set_left_out` for the items the list can't show,
+`set_ssh_supported` and `set_ssh_uses` for the SSH agent's states,
+`set_other_rbw` and `set_command_line_on_path`. A self-hosted address with
 `.invalid` in it leads to no Bitwarden server.
 
 ## How it maps to rbw
@@ -186,7 +193,8 @@ pass for an option.
 | `sign_out`, `remove_account` | `rbw config show`, then `rbw purge`; `rbw purge --all` |
 | `unlock`, `unlock_with_touch_id`, `lock` | `rbw unlock --password-stdin`, `rbw unlock --touch-id`, `rbw lock` |
 | `sync` | `rbw sync` |
-| `items`, `item`, `unlock_item` | `rbw item list`, `rbw item get ID`, `rbw item unlock ID --password-stdin` |
+| `items`, `left_out` | `rbw item list`, with `--with-left-out` once the local copy can tell (rbw-ng 1.23) |
+| `item`, `unlock_item` | `rbw item get ID`, `rbw item unlock ID --password-stdin` |
 | `create_item`, `edit_item`, `delete_item` | `rbw item create`, `rbw item edit ID`, `rbw item delete ID` |
 | `set_favorite`, `move_item` | `rbw item favorite ID true\|false`, `rbw item move ID [FOLDER]` |
 | `folders`, `create_folder` | `rbw folder list`, `rbw folder create NAME` |
@@ -196,7 +204,7 @@ pass for an option.
 | `recent_items`, `item_used` | none: `recent.json` |
 | `account_settings`, `set_account_settings` | `rbw config show`, `rbw config set` |
 | `ssh_service` | `rbw ssh-agent status --json` |
-| `ssh_agent` | the same, and the SSH keys of `rbw item list` |
+| `ssh_agent` | the same, and `rbw item list --type ssh-key`, with `--with-left-out` as for `items` once the local copy can tell |
 | `install_ssh_agent`, `uninstall_ssh_agent` | `rbw ssh-agent install`, `rbw ssh-agent uninstall` |
 | `command_line_tool`, `set_command_line_tool` | none: a link to the bundled `rbw` |
 | `other_rbw` | `rbw --version` of the one found |

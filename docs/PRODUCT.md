@@ -106,6 +106,21 @@ find a password, copy it and save a new one without reading anything.
   Cmd/Ctrl-Return saves; Escape asks before throwing changes away. The
   sheet grows and shrinks with its fields, and scrolls inside once it is
   as tall as the window.
+* The app has no attachments yet, but saving an item can put them at risk
+  when someone adds files to it from elsewhere at that moment. An alert then
+  says to check them in the web vault or another app before deleting
+  anything; the sheet closes, as saving again would mend nothing.
+* When the vault holds items the app can't show (damaged, or of a kind or
+  format it doesn't know), the sidebar says over the account, in a caption's
+  size, how many and to try the web vault, which may not open a damaged one
+  either. Nothing shows when there are none, and it is no warning: there is
+  nothing to do about it here. The list never waits to know. The menu bar
+  panel says nothing.
+* When the server refuses what someone just asked for (signing in, saving,
+  deleting, Sync Now), the app says so and quotes the server's reason when
+  it gives one, such as notes that are too long: only the server knows what
+  to change. The quote is always marked as the server's words, on at most a
+  few lines. A sync nobody asked for says only that the server refused it.
 * The clipboard is cleared after a copied secret has sat there for a while,
   when the account it came from locks or signs out, and when the app quits.
 * Copy shortcuts: the password, the username and the verification code of
@@ -196,8 +211,9 @@ find a password, copy it and save a new one without reading anything.
 * No quick-access palette or global hotkey for now.
 * No browser autofill: that stays with the Bitwarden browser extension.
 * No Windows build while rbw-ng is Unix-only.
-* Attachments, Sends, passkeys and organization administration are out of
-  scope until rbw-ng supports them.
+* Sends, passkeys and organization administration are out of scope until
+  rbw-ng supports them.
+* No attachments for now: the command line tool has them (`rbw attachment`).
 
 ## How it relates to rbw-ng
 
