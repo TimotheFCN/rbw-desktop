@@ -26,7 +26,7 @@ installed, Settings says so next to it and the main window once
 
 `RBW_DESKTOP_DEMO`, set even empty, runs it on `FakeBackend` instead
 (`demo.rs`): without words both demo accounts start locked; `first-run`,
-`unlocked`, `signed-out`, `touch-id`, `touch-id-cancel`, `slow`, `offline`, `sync-stopped`,
+`unlocked`, `signed-out`, `touch-id`, `touch-id-cancel`, `slow`, `offline`, `refused`, `refused-long`, `sync-stopped`,
 `login-ended`, `no-rbw`, `old-rbw`, `other-rbw`, `cli-on`, `cli-off-path`, `no-icons`, `big`, `panel`, `settings`, `new-item` and the
 `ssh-*` words, comma-separated, reach the other states (`demo.rs` lists
 them); `panel` opens the menu bar panel alone, as a click on the item
@@ -138,7 +138,8 @@ shared items, some protected), runs the app on rbw with a private `HOME`,
 `XDG_RUNTIME_DIR` and no `SSH_AUTH_SOCK`, and drives it with keys and
 clicks: add an account on a self-hosted server, open, copy (pasted back
 into the search to check the clipboard), create, edit (the name, then
-notes on two lines, another website and a custom field), favourite, move,
+notes on two lines, another website and a custom field), an item with notes
+too long for the server, whose reason the sheet shows, favourite, move,
 delete, a protected item, a copied password cleared by locking, lock,
 unlock, a second account, switch, an SSO login up to its page (its
 address, copying it, and canceling, then closing the window, each of which

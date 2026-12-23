@@ -72,8 +72,15 @@ pub enum Error {
     /// server, such as a web site or a wrong path.
     #[error("the address doesn't lead to a Bitwarden server")]
     WrongServer,
-    #[error("the server refused the request: {0}")]
-    Server(String),
+    #[error("the server refused the request: {message}")]
+    Server {
+        /// What rbw says of it, for the log.
+        message: String,
+        /// What the server itself gave as the reason, in the language it
+        /// chose, when it gave one. Any server can write anything here:
+        /// show it as the server's words, never as the app's.
+        reason: Option<String>,
+    },
     #[error("rbw took too long to answer")]
     Timeout,
     /// The person ended it, with [`SignInWatch::cancel`](crate::SignInWatch::cancel).

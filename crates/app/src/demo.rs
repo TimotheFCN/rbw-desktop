@@ -10,6 +10,8 @@
 //!   same, but each time the person cancels the prompt instead;
 //! * `slow`: every call takes two seconds, to see what waits;
 //! * `offline`: calls that need the server fail;
+//! * `refused`: the server refuses sign-ins and changes, and says why;
+//!   `refused-long`: in one endless word;
 //! * `sync-stopped`: the first account last synced three days ago, and the
 //!   server can't be reached;
 //! * `login-ended`: the server ended the first account's login;
@@ -136,6 +138,28 @@ pub fn backend(demo: &str) -> Result<FakeBackend> {
     }
     if wants("offline") {
         fake.set_offline(true);
+    }
+    if wants("refused") || wants("refused-long") {
+        let reason = if wants("refused-long") {
+            "x".repeat(500)
+        } else {
+            "The field Notes exceeds the maximum encrypted value length of 10000 characters.".into()
+        };
+        for operation in [
+            Operation::SignIn,
+            Operation::CreateItem,
+            Operation::EditItem,
+            Operation::DeleteItem,
+            Operation::SetFavorite,
+        ] {
+            fake.fail(
+                operation,
+                Error::Server {
+                    message: format!("api request returned error: 400: {reason}"),
+                    reason: Some(reason.clone()),
+                },
+            );
+        }
     }
     if let Some(id) = &first {
         let hour = Duration::from_secs(60 * 60);

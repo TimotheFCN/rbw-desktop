@@ -255,7 +255,7 @@ unlocked() { query 'j["status"]' '' status --json | grep -qx unlocked; }
 signed_out() { query 'j["status"], j["lastSync"], j.get("syncError")' '' status --json | grep -qx 'unauthenticated None None'; }
 
 x11_tray
-RUST_BACKTRACE=1 x11_launch "$app"
+RUST_BACKTRACE=1 RUST_LOG=${RUST_LOG:-warn} x11_launch "$app"
 x11_window '^Vault$'
 sleep 1.5
 
@@ -338,6 +338,32 @@ step edited-notes "raw 'j[\"notes\"] == \"first line\\nsecond line\"' | grep -qx
 check edited-websites "raw '[u[\"uri\"] for u in j[\"data\"][\"uris\"]] == [\"e2e.example\"]' | grep -qx True"
 check edited-fields "raw '[(f[\"name\"], f[\"value\"]) for f in j[\"fields\"]] == [(\"Member\", \"4471\")]' | grep -qx True"
 check edit-kept-the-password "[[ -n \$(raw 'j[\"data\"][\"password\"]') ]]"
+# A new item whose notes the server refuses: it says why, and the sheet, still open, quotes
+# it over its buttons on two lines, where the app's own sentence takes one.
+keys ctrl+n
+sleep 0.5
+type_text "E2E refused"
+# The kinds, the username, the password and its buttons, the website.
+keys Tab Tab Tab Tab Tab Tab Tab Tab
+printf 'recovery codes %.0s' {1..600} | xclip -selection clipboard
+keys ctrl+v
+sleep 0.5
+keys ctrl+Return
+# Whether there is red text from so many points from the window's bottom,
+# on one line.
+red_line() {
+	x11_geometry
+	[[ $(import -window root -crop "$((300 * scale))x$((14 * scale))+$((win_x + (frame + 200) * scale))+$((win_y + win_h - (frame + $1) * scale))" \
+		+repage -format '%[fx:mean.r-mean.g>0.03]' info:) == 1 ]]
+}
+until_true "red_line 86" || true
+step save-refused "red_line 86 && red_line 68 && grep -q 'api request returned error: 400: .*maximum' '$work/app.log'"
+check refused-not-created "query 'all(i[\"name\"] != \"E2E refused\" for i in j)' '' item list | grep -qx True"
+# Escape asks before throwing the item away; Cancel has the keyboard.
+keys Escape
+sleep 0.5
+keys Tab Return
+sleep 0.5
 # The list keeps the selection; its menu: Copy Username, Copy Password,
 # then Add to Favorites.
 x11_click $((sidebar + list + 100)) $((toolbar + 300))

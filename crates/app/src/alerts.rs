@@ -7,7 +7,8 @@ use std::collections::HashMap;
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Global, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, WeakEntity, Window, WindowId, div, px,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, WeakEntity, Window,
+    WindowId, div, px,
 };
 use rbw_desktop_ui::{ConfirmDialog, ConfirmEvent, Confirmation, SheetSlot, ToastSlot};
 
@@ -150,7 +151,7 @@ pub fn confirm_while(
 
 /// Says briefly at the bottom of the window that something happened, such
 /// as a failure in the background, from any view in a window.
-pub fn toast(message: &'static str, window: &mut Window, cx: &mut App) {
+pub fn toast(message: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
     if let Some(alerts) = Alerts::of(window, cx) {
         alerts.update(cx, |alerts, cx| {
             alerts

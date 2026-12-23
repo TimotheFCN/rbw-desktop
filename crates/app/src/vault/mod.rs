@@ -1331,7 +1331,7 @@ impl VaultView {
     /// Says what went wrong at the bottom of the window, with the window's
     /// other news: one toast at a time.
     pub(crate) fn show_error(&mut self, error: &Error, cx: &mut Context<Self>) {
-        let message = backend::describe(error);
+        let message = backend::explain(error);
         let window = self.window;
         // Once this view is done updating: the window is busy until then.
         cx.defer(move |cx| {

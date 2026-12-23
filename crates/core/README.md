@@ -9,6 +9,8 @@ The backend of rbw-desktop: everything the interface asks of rbw, behind the
 
 Every method blocks, some on the network, so the interface calls them off its
 main thread. Errors are `Error` values, never text to parse.
+`Error::Server` has the server's own reason, when it gave one, apart from
+rbw's text for the log. Any server can write anything there.
 
 ## The interface
 

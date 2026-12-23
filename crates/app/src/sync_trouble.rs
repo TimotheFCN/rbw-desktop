@@ -14,6 +14,8 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyncTrouble {
     pub title: String,
+    /// Without the server's own words: nobody asked for this sync, and the
+    /// places that say it are narrow. Sync Now says them when it fails.
     pub reason: &'static str,
 }
 
@@ -50,10 +52,13 @@ impl SyncTrouble {
             },
             reason: match error {
                 // The others are about an item, or about a call of the app.
-                Error::Offline | Error::WrongServer | Error::Server(_) => backend::describe(error),
-                Error::NotSignedIn | Error::ReadOnly => {
-                    backend::describe(&Error::Server(String::new()))
+                Error::Offline | Error::WrongServer | Error::Server { .. } => {
+                    backend::describe(error)
                 }
+                Error::NotSignedIn | Error::ReadOnly => backend::describe(&Error::Server {
+                    message: error.to_string(),
+                    reason: None,
+                }),
                 error => backend::describe(&Error::Other(error.to_string())),
             },
         })
@@ -195,7 +200,10 @@ mod tests {
         // the server refused, not an item that can't be changed
         assert_eq!(
             reason(Error::ReadOnly),
-            reason(Error::Server(String::new()))
+            reason(Error::Server {
+                message: "x".into(),
+                reason: None
+            })
         );
         assert_eq!(reason(Error::NotFound), generic);
         assert_eq!(reason(Error::Conflict), generic);

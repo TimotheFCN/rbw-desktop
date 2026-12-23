@@ -12,6 +12,9 @@
   to open or copy when no browser opens, and can be canceled.
 * A signed-out account can be removed from this computer, with its settings
   and its SSH agent, from Settings, Accounts or the account menu.
+* When the server refuses a sign-in or a change and says why, such as notes
+  that are too long, the app shows its reason. It only said "The server
+  refused the request."
 
 ### Changed
 

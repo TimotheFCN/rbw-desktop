@@ -106,6 +106,11 @@ find a password, copy it and save a new one without reading anything.
   Cmd/Ctrl-Return saves; Escape asks before throwing changes away. The
   sheet grows and shrinks with its fields, and scrolls inside once it is
   as tall as the window.
+* When the server refuses what someone just asked for (signing in, saving,
+  deleting, Sync Now), the app says so and quotes the server's reason when
+  it gives one, such as notes that are too long: only the server knows what
+  to change. The quote is always marked as the server's words, on at most a
+  few lines. A sync nobody asked for says only that the server refused it.
 * The clipboard is cleared after a copied secret has sat there for a while,
   when the account it came from locks or signs out, and when the app quits.
 * Copy shortcuts: the password, the username and the verification code of

@@ -76,7 +76,7 @@ pub struct SignIn {
     /// An account made for an abandoned sign-in, and what ends once it is
     /// removed, which a new one for the same email waits for.
     removed: Option<(AccountId, futures::channel::oneshot::Receiver<()>)>,
-    problem: Option<&'static str>,
+    problem: Option<SharedString>,
     /// Counts wrong entries, each of which shakes the field.
     wrong: usize,
     busy: bool,
@@ -410,15 +410,15 @@ impl SignIn {
 
     fn check_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.server == SELF_HOSTED && !web_address(&self.text(&self.server_url, cx)) {
-            self.problem = Some("Enter an address that starts with https://.");
+            self.problem = Some("Enter an address that starts with https://.".into());
             self.server_url
                 .update(cx, |input, cx| input.focus(window, cx));
         } else if self.chosen_server(cx).is_none() {
-            self.problem = Some("Enter the address of your server.");
+            self.problem = Some("Enter the address of your server.".into());
             self.server_url
                 .update(cx, |input, cx| input.focus(window, cx));
         } else if !valid_email(&self.text(&self.email, cx)) {
-            self.problem = Some("Enter your email address.");
+            self.problem = Some("Enter your email address.".into());
             self.email.update(cx, |input, cx| input.focus(window, cx));
         } else if let Some(known) = self.signed_out_already(cx) {
             // It is on this computer since it was last signed in to.
@@ -553,7 +553,7 @@ impl SignIn {
             Error::WrongServer if self.existing.is_none() => {
                 self.abandon_added(cx);
                 self.go(Step::Account, true, window, cx);
-                self.problem = Some("There's no Bitwarden server at this address.");
+                self.problem = Some("There's no Bitwarden server at this address.".into());
                 if self.server == SELF_HOSTED {
                     self.server_url.update(cx, |input, cx| {
                         input.focus(window, cx);
@@ -566,11 +566,11 @@ impl SignIn {
                 self.problem = Some(match error {
                     // The server doesn't say which: its codes work for a
                     // few minutes.
-                    Error::WrongCode if emailed => "That code is wrong or has expired.",
-                    Error::AccountExists(_) => "This account is already on this computer.",
+                    Error::WrongCode if emailed => "That code is wrong or has expired.".into(),
+                    Error::AccountExists(_) => "This account is already on this computer.".into(),
                     // No method this version knows.
                     Error::TwoStepUnsupported | Error::TwoStepRequired { .. } => {
-                        "This account's two-step login method can't be used here."
+                        "This account's two-step login method can't be used here.".into()
                     }
                     ref error => describe(error, in_browser),
                 });
@@ -905,15 +905,15 @@ impl AccountMenu for SignIn {
 
 /// What to say of a sign-in that failed, `in_browser` or before it went on
 /// there.
-fn describe(error: &Error, in_browser: bool) -> &'static str {
+fn describe(error: &Error, in_browser: bool) -> SharedString {
     match error {
         // rbw gave up waiting, or the page sent the person back without
         // signing them in.
         Error::Other(_) | Error::Timeout if in_browser => {
             log::warn!("signing in in the browser: {error}");
-            "Signing in wasn't finished in the browser. Try again."
+            "Signing in wasn't finished in the browser. Try again.".into()
         }
-        error => backend::describe(error),
+        error => backend::explain(error),
     }
 }
 
@@ -1093,7 +1093,11 @@ impl Render for SignIn {
                         .flex()
                         .justify_center()
                         .text_center()
-                        .children(self.problem.map(|problem| field_error(problem, cx))),
+                        .children(
+                            self.problem
+                                .clone()
+                                .map(|problem| field_error(problem, cx).min_w_0()),
+                        ),
                 )
                 .child(buttons),
             point(slide, px(0.)),

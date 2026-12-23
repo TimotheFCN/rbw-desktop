@@ -845,7 +845,13 @@ mod tests {
         assert_eq!(failed("network"), Some(Error::Offline));
         // whatever the code, the status says whether the account is signed in
         assert_eq!(failed("not_logged_in"), Some(Error::NotSignedIn));
-        assert_eq!(failed("server"), Some(Error::Server("m".into())));
+        assert_eq!(
+            failed("server"),
+            Some(Error::Server {
+                message: "m".into(),
+                reason: None
+            })
+        );
         assert_eq!(failed("brand_new"), Some(Error::Other("m".into())));
         // what doesn't read is no error, and leaves the status
         for broken in [r#""network""#, "{}", "7", r#"{"code":1}"#, "[]"] {

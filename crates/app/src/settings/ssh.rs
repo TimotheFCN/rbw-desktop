@@ -630,7 +630,7 @@ fn shell_word(text: &str) -> String {
 /// service read better as one sentence.
 fn describe(error: &Error) -> &'static str {
     match error {
-        Error::Other(_) | Error::Server(_) => "The SSH agent couldn’t be set up.",
+        Error::Other(_) | Error::Server { .. } => "The SSH agent couldn’t be set up.",
         error => backend::describe(error),
     }
 }

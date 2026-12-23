@@ -583,9 +583,24 @@ pub fn error_from(error: JsonError) -> Error {
         "invalid_input" => Error::InvalidItem(error.message),
         "network" => Error::Offline,
         "wrong_server" => Error::WrongServer,
-        "server" => Error::Server(error.message),
+        "server" => Error::Server {
+            reason: refusal_reason(&error.message),
+            message: error.message,
+        },
         _ => Error::Other(error.message),
     }
+}
+
+/// The server's own words in the message of a request it refused, which
+/// rbw-ng 1.23 and later end with them: `rbw item create: api request
+/// returned error: 400: The field Notes…`. `None` without any, and for the
+/// messages of other shapes, which are rbw's.
+fn refusal_reason(message: &str) -> Option<String> {
+    let (_, answer) = message.split_once("api request returned error: ")?;
+    let (status, reason) = answer.split_once(": ")?;
+    let reason = reason.trim();
+    let is_status = status.len() == 3 && status.bytes().all(|b| b.is_ascii_digit());
+    (is_status && !reason.is_empty()).then(|| reason.to_string())
 }
 
 pub fn method_id(method: TwoStepMethod) -> u8 {
@@ -620,7 +635,10 @@ mod tests {
         );
         assert_eq!(
             error_from(r#"{"code":"server","status":500,"message":"rbw sync: 500"}"#),
-            Error::Server("rbw sync: 500".into())
+            Error::Server {
+                message: "rbw sync: 500".into(),
+                reason: None
+            }
         );
         assert_eq!(
             error_from(r#"{"code":"registration_required","message":"m"}"#),
@@ -654,6 +672,49 @@ mod tests {
             error_from("error: unexpected argument\n"),
             Error::Other("error: unexpected argument".into())
         );
+    }
+
+    #[test]
+    fn a_refusal_gives_the_servers_reason_only() {
+        let reason = |message: &str| {
+            let json = serde_json::json!({ "code": "server", "message": message });
+            match error_from(&json.to_string()) {
+                // the log has it all
+                Error::Server {
+                    message: whole,
+                    reason,
+                } if whole == message => reason,
+                error => panic!("{error:?}"),
+            }
+        };
+        assert_eq!(
+            reason(
+                "rbw item create: api request returned error: 400: The field Notes exceeds \
+                 the maximum encrypted value length of 10000 characters."
+            )
+            .as_deref(),
+            Some("The field Notes exceeds the maximum encrypted value length of 10000 characters.")
+        );
+        // with what rbw was doing, and a reason with a colon of its own
+        assert_eq!(
+            reason(
+                "rbw sync: failed to sync database from server: api request returned error: \
+                 429: Trop de demandes: réessayez plus tard"
+            )
+            .as_deref(),
+            Some("Trop de demandes: réessayez plus tard")
+        );
+        for without in [
+            "rbw item create: api request returned error: 502",
+            "rbw item create: api request returned error: 400: ",
+            "rbw item create: api request returned error: nothing: known",
+            "rbw item create: error making api request: connection closed",
+            "rbw item list: the server's answer is larger than 512 MiB, the most that rbw reads",
+            "rbw login: device approval is rate limited; try again later",
+            "",
+        ] {
+            assert_eq!(reason(without), None, "{without}");
+        }
     }
 
     #[test]

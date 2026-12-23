@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use gpui::base::input::{InputEvent, InputState, TextareaState};
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, Render,
-    ScrollHandle, Subscription, Task, WeakEntity, Window, actions,
+    ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, actions,
 };
 use rbw_desktop_core::{
     AccountId, CustomField, Error, FieldValue, Folder, FolderId, Item, ItemContent, ItemData,
@@ -246,7 +246,7 @@ pub struct ItemEditor {
     /// Whether the eye shows the password while it doesn't have the
     /// keyboard.
     password_shown: bool,
-    problem: Option<&'static str>,
+    problem: Option<SharedString>,
     /// Whether Save found the name empty, which the name says until it is
     /// typed, and how many times, each of which shakes it.
     name_missing: usize,
@@ -861,7 +861,7 @@ impl ItemEditor {
                         crate::vault_cache::invalidate(&this.account, cx);
                         this.close(None, window, cx);
                     }
-                    Err(error) => this.problem = Some(backend::describe(&error)),
+                    Err(error) => this.problem = Some(backend::explain(&error)),
                 }
                 cx.notify();
             },
@@ -965,7 +965,7 @@ impl ItemEditor {
                         // The sidebar lists the new folder at once.
                         this.vault.update(cx, |vault, cx| vault.reload(cx)).ok();
                     }
-                    Err(error) => this.problem = Some(backend::describe(&error)),
+                    Err(error) => this.problem = Some(backend::explain(&error)),
                 }
                 cx.notify();
             },
