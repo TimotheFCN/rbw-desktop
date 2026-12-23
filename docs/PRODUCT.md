@@ -196,8 +196,9 @@ find a password, copy it and save a new one without reading anything.
 * No quick-access palette or global hotkey for now.
 * No browser autofill: that stays with the Bitwarden browser extension.
 * No Windows build while rbw-ng is Unix-only.
-* Attachments, Sends, passkeys and organization administration are out of
-  scope until rbw-ng supports them.
+* Sends, passkeys and organization administration are out of scope until
+  rbw-ng supports them.
+* No attachments for now: the command line tool has them (`rbw attachment`).
 
 ## How it relates to rbw-ng
 

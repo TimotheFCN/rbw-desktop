@@ -1,8 +1,9 @@
 //! Where rbw keeps the local copy of an account's vault, to finish what
 //! `rbw purge` leaves behind. rbw writes the copy whole beside the old one,
 //! then moves it into place; an agent that is told to stop in between, as
-//! by a sign-out during a sync, never moves it, and `purge` deletes only
-//! the file in place. What stays holds the login and the whole vault.
+//! by a sign-out during a sync, never moves it, and before rbw-ng 1.23,
+//! `purge` deletes only the file in place. What stays holds the login and
+//! the whole vault.
 
 use std::path::{Path, PathBuf};
 

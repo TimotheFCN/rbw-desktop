@@ -18,9 +18,14 @@
 * Sign Out keeps the account in the list, with its settings, and only
   removes its vault. It used to delete everything, also what only the
   command line can set, such as an organization's sign-in (SSO).
-* Bundles rbw-ng 1.22.1. With the command line tool turned on, a name that
-  matches both an entry of yours and one shared through an organization now
-  fails as ambiguous, where `rbw` could pick the shared one.
+* Bundles rbw-ng 1.23.0. SOCKS5 proxies work, from the usual variables
+  (`ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`). One of these that names a proxy
+  that can't be used now keeps the app from the server; it was ignored, and
+  the app connected without a proxy.
+* With the command line tool turned on, `rbw attachment` lists, downloads,
+  adds and removes attachments, and a name that matches both an entry of
+  yours and one shared through an organization now fails as ambiguous, where
+  `rbw` could pick the shared one.
 
 ### Fixed
 

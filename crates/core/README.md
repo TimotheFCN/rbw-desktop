@@ -40,10 +40,10 @@ nothing of it.
 the profile: its settings, those only the command line sets among them, the
 device's id, so that the server doesn't take it for a new one at the next
 sign-in, and an SSH agent set up for it, which refuses every request until
-then, without asking for a password. `rbw purge` leaves what its agent was
-writing of the vault when it stopped, as during a sync: `sign_out` deletes
-that too, for this account's file alone, and fails with `VaultNotDeleted` if
-it can't, though the account is signed out by then. `remove_account` deletes
+then, without asking for a password. Before rbw-ng 1.23, `rbw purge` leaves
+what its agent was writing of the vault when it stopped, as during a sync:
+`sign_out` deletes that too, for this account's file alone, and fails with
+`VaultNotDeleted` if it can't, though the account is signed out by then. `remove_account` deletes
 all of it. It doesn't look at whether the account is signed in: ask `account`
 right before if that matters.
 
