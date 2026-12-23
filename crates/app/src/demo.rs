@@ -12,6 +12,7 @@
 //! * `offline`: calls that need the server fail;
 //! * `refused`: the server refuses sign-ins and changes, and says why;
 //!   `refused-long`: in one endless word;
+//! * `attachments`: files were added to the item being saved meanwhile;
 //! * `left-out`: the first account has two items that can't be shown;
 //! * `sync-stopped`: the first account last synced three days ago, and the
 //!   server can't be reached;
@@ -161,6 +162,9 @@ pub fn backend(demo: &str) -> Result<FakeBackend> {
                 },
             );
         }
+    }
+    if wants("attachments") {
+        fake.fail(Operation::EditItem, Error::AttachmentsAtRisk);
     }
     if wants("left-out")
         && let Some(id) = &first

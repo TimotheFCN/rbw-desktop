@@ -54,6 +54,12 @@ pub enum Error {
     /// second item: treat it as done and sync.
     #[error("saved on the server, but rbw's local copy wasn't refreshed")]
     SavedNotSynced,
+    /// Someone added attachments to the item from elsewhere while it was
+    /// being saved, and they may no longer open. The edit may be kept or
+    /// not. Saving again mends nothing: the person has to look at the item
+    /// where its attachments show, before anything is deleted.
+    #[error("attachments added while the item was saved may no longer open")]
+    AttachmentsAtRisk,
     #[error("this item can't be changed")]
     ReadOnly,
     #[error("the item isn't valid: {0}")]

@@ -26,7 +26,7 @@ installed, Settings says so next to it and the main window once
 
 `RBW_DESKTOP_DEMO`, set even empty, runs it on `FakeBackend` instead
 (`demo.rs`): without words both demo accounts start locked; `first-run`,
-`unlocked`, `signed-out`, `touch-id`, `touch-id-cancel`, `slow`, `offline`, `refused`, `refused-long`, `left-out`, `sync-stopped`,
+`unlocked`, `signed-out`, `touch-id`, `touch-id-cancel`, `slow`, `offline`, `refused`, `refused-long`, `left-out`, `attachments`, `sync-stopped`,
 `login-ended`, `no-rbw`, `old-rbw`, `other-rbw`, `cli-on`, `cli-off-path`, `no-icons`, `big`, `panel`, `settings`, `new-item` and the
 `ssh-*` words, comma-separated, reach the other states (`demo.rs` lists
 them); `panel` opens the menu bar panel alone, as a click on the item

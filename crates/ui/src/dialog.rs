@@ -5,6 +5,9 @@
 //! focus it, and dismiss it on its [`ConfirmEvent`]. Its default button has
 //! the keyboard, so Return presses it: the confirming one, or Cancel when
 //! confirming removes something, as macOS and GNOME do. Escape cancels.
+//!
+//! [`ConfirmDialog::notice`] makes one that asks nothing, for what someone
+//! must have read: it has an OK button only.
 
 use gpui::base::FocusTrapElement as _;
 use gpui::{
@@ -42,6 +45,8 @@ pub enum ConfirmEvent {
 
 pub struct ConfirmDialog {
     confirmation: Confirmation,
+    /// Whether there is anything to decline.
+    asks: bool,
     focus: FocusHandle,
     cancel_focus: FocusHandle,
     confirm_focus: FocusHandle,
@@ -53,9 +58,28 @@ impl ConfirmDialog {
     pub fn new(confirmation: Confirmation, cx: &mut Context<Self>) -> Self {
         Self {
             confirmation,
+            asks: true,
             focus: cx.focus_handle(),
             cancel_focus: cx.focus_handle(),
             confirm_focus: cx.focus_handle(),
+        }
+    }
+
+    /// An alert that says something and asks nothing.
+    pub fn notice(
+        title: impl Into<SharedString>,
+        message: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let confirmation = Confirmation {
+            title: title.into(),
+            message: message.into(),
+            confirm: "OK".into(),
+            destructive: false,
+        };
+        Self {
+            asks: false,
+            ..Self::new(confirmation, cx)
         }
     }
 
@@ -115,7 +139,7 @@ impl Render for ConfirmDialog {
                     .w_full()
                     .flex()
                     .gap(px(8.))
-                    .child(
+                    .children(self.asks.then(|| {
                         div().flex_1().child(
                             button("cancel")
                                 .label("Cancel")
@@ -124,8 +148,8 @@ impl Render for ConfirmDialog {
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.cancel(&Cancel, window, cx)
                                 })),
-                        ),
-                    )
+                        )
+                    }))
                     .child(
                         div().flex_1().child(
                             button("confirm")

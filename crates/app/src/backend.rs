@@ -217,6 +217,11 @@ pub fn describe(error: &Error) -> &'static str {
         Error::NotFound => "This item no longer exists.",
         Error::Conflict => "The item changed on another device. Sync, then try again.",
         Error::SavedNotSynced => "The change was saved. It shows after the next sync.",
+        Error::AttachmentsAtRisk => {
+            "Files were added to this item on another device while you were saving it, and they \
+             may no longer open. Before you delete anything, check the item and its attachments \
+             in the web vault or another Bitwarden app."
+        }
         Error::ReadOnly => "This item can't be changed.",
         Error::InvalidItem(_) => "Some details of the item aren't valid.",
         Error::Server { .. } => "The server refused the request.",
@@ -337,6 +342,7 @@ mod tests {
             Error::VaultNotDeleted(String::new()),
             Error::Conflict,
             Error::SavedNotSynced,
+            Error::AttachmentsAtRisk,
             Error::ReadOnly,
             Error::InvalidItem(String::new()),
             refusal(None),

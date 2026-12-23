@@ -106,6 +106,10 @@ find a password, copy it and save a new one without reading anything.
   Cmd/Ctrl-Return saves; Escape asks before throwing changes away. The
   sheet grows and shrinks with its fields, and scrolls inside once it is
   as tall as the window.
+* The app has no attachments yet, but saving an item can put them at risk
+  when someone adds files to it from elsewhere at that moment. An alert then
+  says to check them in the web vault or another app before deleting
+  anything; the sheet closes, as saving again would mend nothing.
 * When the vault holds items the app can't show (damaged, or of a kind or
   format it doesn't know), the sidebar says over the account, in a caption's
   size, how many and to try the web vault, which may not open a damaged one

@@ -17,6 +17,9 @@
   refused the request."
 * When the vault holds items the app can't show, such as damaged ones, the
   sidebar says how many, and to try the web vault.
+* When files were added to an item on another device while it was being
+  saved, and may no longer open, the app says to check them before deleting
+  anything.
 
 ### Changed
 

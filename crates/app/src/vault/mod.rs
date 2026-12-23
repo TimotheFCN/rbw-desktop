@@ -1379,15 +1379,25 @@ impl VaultView {
     }
 
     /// Says what went wrong at the bottom of the window, with the window's
-    /// other news: one toast at a time.
+    /// other news: one toast at a time, or an alert when files may be lost.
     pub(crate) fn show_error(&mut self, error: &Error, cx: &mut Context<Self>) {
         let message = backend::explain(error);
+        let at_risk = *error == Error::AttachmentsAtRisk;
         let window = self.window;
         // Once this view is done updating: the window is busy until then.
         cx.defer(move |cx| {
             window
                 .update(cx, |_, window, cx| {
-                    crate::alerts::toast(message, window, cx)
+                    if at_risk {
+                        crate::alerts::notice(
+                            "Check this item's attachments",
+                            backend::describe(&Error::AttachmentsAtRisk),
+                            window,
+                            cx,
+                        );
+                    } else {
+                        crate::alerts::toast(message, window, cx);
+                    }
                 })
                 .ok();
         });

@@ -170,7 +170,8 @@ pub trait Backend: Send + Sync {
     /// or since the last sync for data without a revision, and also when
     /// rbw has no revision for it before its first sync with rbw-ng 1.19.
     /// Fails with [`Error::SavedNotSynced`] as [`Backend::create_item`]
-    /// does.
+    /// does, and with [`Error::AttachmentsAtRisk`] when attachments added
+    /// meanwhile may be lost.
     fn edit_item(&self, account: &AccountId, item: &ItemId, data: &ItemData)
     -> Result<ItemSummary>;
 

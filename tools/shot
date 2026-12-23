@@ -20,6 +20,7 @@ states, in the vault:
   folder-menu    the sheet's folder menu
   new-folder     a folder being created from it
   save-refused   the server refused the new item, and says why
+  attachments    files were added to an item while it was saved
   delete         asking before deleting the selected item
   delete-refused the server refused to delete it
   accounts       the account menu
@@ -178,6 +179,7 @@ sign-in-refused) state_demo=first-run,refused ;;
 wrong-server) state_demo=first-run ;;
 other-rbw) state_demo=unlocked,other-rbw ;;
 left-out) state_demo=unlocked,left-out ;;
+attachments) state_demo=unlocked,attachments ;;
 sync-stopped | settings-sync) state_demo=unlocked,sync-stopped ;;
 login-ended) state_demo=login-ended ;;
 settings-cli-on) state_demo=unlocked,cli-on ;;
@@ -293,6 +295,7 @@ act() {
 	revealed) click $((width - 62)) $((toolbar + 2 + 56 + 4 + 10 + 51 + 25)) ;;
 	sheet) xdotool key ctrl+n ;;
 	save-refused) xdotool key ctrl+n sleep 0.4 type --delay 40 Notebook && xdotool key ctrl+s sleep 0.6 ;;
+	attachments) xdotool key ctrl+e sleep 0.6 type --delay 40 " 2" && xdotool key ctrl+s sleep 0.6 ;;
 	generator) xdotool key ctrl+shift+g ;;
 	# Name, Username, Password, its Generate and Options buttons, Website,
 	# then Folder.

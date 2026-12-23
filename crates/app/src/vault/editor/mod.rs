@@ -861,6 +861,19 @@ impl ItemEditor {
                         crate::vault_cache::invalidate(&this.account, cx);
                         this.close(None, window, cx);
                     }
+                    // Saving again would help nothing, and the item may no
+                    // longer be as this sheet has it: the vault says what
+                    // to check, and reads the item again.
+                    Err(error @ Error::AttachmentsAtRisk) => {
+                        crate::vault_cache::invalidate(&this.account, cx);
+                        this.close(None, window, cx);
+                        this.vault
+                            .update(cx, |vault, cx| {
+                                vault.show_error(&error, cx);
+                                vault.run_sync(true, cx);
+                            })
+                            .ok();
+                    }
                     Err(error) => this.problem = Some(backend::explain(&error)),
                 }
                 cx.notify();
