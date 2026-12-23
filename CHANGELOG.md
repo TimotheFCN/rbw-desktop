@@ -26,7 +26,7 @@
 * Sign Out keeps the account in the list, with its settings, and only
   removes its vault. It used to delete everything, also what only the
   command line can set, such as an organization's sign-in (SSO).
-* Bundles rbw-ng 1.23.0. SOCKS5 proxies work, from the usual variables
+* Bundles rbw-ng 1.24.0. SOCKS5 proxies work, from the usual variables
   (`ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`). One of these that names a proxy
   that can't be used now keeps the app from the server; it was ignored, and
   the app connected without a proxy.
@@ -58,6 +58,8 @@
   the star failed, the sheet stayed open with the item already saved, and
   Save again created a second one. An edit and its star are saved at once
   too, so the star is no longer lost when the app then fails to sync.
+* Changes that the app and the command line saved at the same moment could
+  undo each other, and in rare cases sign the account out.
 * When the server's answer to a new item never came, Save again could create
   a second one, as the first may have been saved. The app now looks for it
   on the server first, and saves to it what was changed since.
