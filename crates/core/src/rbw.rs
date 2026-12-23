@@ -8,7 +8,7 @@ mod json;
 mod process;
 mod vault_file;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
@@ -18,16 +18,19 @@ use std::time::Duration;
 
 use command_line::Link;
 use icons::IconCache;
-use json::{ItemJson, ProfileJson, ProfileStatusJson, StatusJson};
+use json::{ItemJson, ProfileJson, ProfileStatusJson, StatusJson, WithLeftOutJson, item_list};
 pub use process::RBW_ENV;
 use process::{Failure, Rbw, Wait};
 
 use crate::{
     Account, AccountId, AccountSettings, Backend, CharacterClasses, Characters, CommandLineTool,
-    Error, Folder, FolderId, GeneratorOptions, Item, ItemData, ItemId, ItemSummary, LockState,
-    LoginCode, OtherRbw, Preferences, Result, Secret, Server, SignInWatch, SortOrder,
+    Error, Folder, FolderId, GeneratorOptions, Item, ItemData, ItemId, ItemList, ItemSummary,
+    LockState, LoginCode, OtherRbw, Preferences, Result, Secret, Server, SignInWatch, SortOrder,
     SshAgentStatus, SshService, SshUses, VerificationCode, WebsiteIcon, WindowPlace, icon,
 };
+
+/// The release whose `rbw item list` has `--with-left-out`.
+const WITH_LEFT_OUT: [u64; 3] = [1, 23, 0];
 
 /// How many recently used items each account keeps.
 const RECENT: usize = 20;
@@ -52,6 +55,9 @@ pub struct RbwBackend {
     /// icon doesn't read the preferences: one of the `ICONS_` values.
     website_icons: AtomicU8,
     icons: IconCache,
+    /// The accounts whose local vault says what the list leaves out. One
+    /// that rbw-ng wrote before 1.23 doesn't, and asking rbw then syncs it.
+    says_left_out: Mutex<HashSet<AccountId>>,
 }
 
 const ICONS_UNKNOWN: u8 = 0;
@@ -84,6 +90,7 @@ impl RbwBackend {
             preferences_lock: Mutex::new(()),
             website_icons: AtomicU8::new(ICONS_UNKNOWN),
             icons: IconCache::new(dirs.cache_dir().join("icons")),
+            says_left_out: Mutex::default(),
         })
     }
 
@@ -176,6 +183,27 @@ impl RbwBackend {
             Err(Error::Locked | Error::NotSignedIn | Error::PasswordRequired) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    fn says_left_out(&self) -> std::sync::MutexGuard<'_, HashSet<AccountId>> {
+        self.says_left_out
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The list with what it leaves out, from an rbw that can tell. It syncs
+    /// first when the local vault is from before rbw-ng 1.23, and fails when
+    /// that does.
+    fn items_with_left_out(&self, account: &AccountId, wait: Wait) -> Result<ItemList> {
+        let list: Result<WithLeftOutJson> =
+            self.json(account, &["item", "list", "--with-left-out"], None, wait);
+        let mut says = self.says_left_out();
+        match &list {
+            Ok(_) => says.insert(account.clone()),
+            Err(_) => says.remove(account),
+        };
+        drop(says);
+        Ok(list?.list())
     }
 
     /// The account's SSH agent service, without its keys.
@@ -816,9 +844,48 @@ impl Backend for RbwBackend {
         self.run(account, &["sync"], Wait::Network)
     }
 
-    fn items(&self, account: &AccountId) -> Result<Vec<ItemSummary>> {
-        let items: Vec<ItemJson> = self.json(account, &["item", "list"], None, Wait::Local)?;
-        Ok(items.into_iter().filter_map(ItemJson::summary).collect())
+    fn items(&self, account: &AccountId) -> Result<ItemList> {
+        // the vault is closed, whatever the options
+        let closed = |error: &Error| {
+            matches!(
+                error,
+                Error::Locked | Error::NotSignedIn | Error::PasswordRequired
+            )
+        };
+        let can_tell = self.rbw.version()?.since(WITH_LEFT_OUT);
+        let says = self.says_left_out().contains(account);
+        if says {
+            match self.items_with_left_out(account, Wait::Local) {
+                // as when an older rbw wrote the vault since, offline
+                Err(error) if !closed(&error) => {}
+                listed => return listed,
+            }
+        }
+        let listed: Result<Vec<ItemJson>> =
+            self.json(account, &["item", "list"], None, Wait::Local);
+        match listed {
+            Ok(items) => {
+                let mut list = item_list(items);
+                if can_tell {
+                    list.left_out = None;
+                }
+                Ok(list)
+            }
+            // one damaged entry fails the whole list, but not this one
+            Err(error) if can_tell && !closed(&error) && error != Error::Timeout => self
+                .items_with_left_out(account, Wait::Local)
+                .map_err(|_| error),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn left_out(&self, account: &AccountId) -> Result<usize> {
+        let list = if self.rbw.version()?.since(WITH_LEFT_OUT) {
+            self.items_with_left_out(account, Wait::Network)?
+        } else {
+            self.items(account)?
+        };
+        Ok(list.left_out.unwrap_or_default())
     }
 
     fn item(&self, account: &AccountId, item: &ItemId) -> Result<Item> {
@@ -882,6 +949,7 @@ impl Backend for RbwBackend {
             Err(failure) if failure.code.as_deref() == Some("unsupported") => {
                 let current = self
                     .items(account)?
+                    .items
                     .into_iter()
                     .find(|summary| summary.id == *item)
                     .ok_or(Error::NotFound)?;
@@ -1261,6 +1329,7 @@ mod tests {
             preferences_lock: Mutex::new(()),
             website_icons: AtomicU8::new(ICONS_ON),
             icons: IconCache::new(dir.join("icons")),
+            says_left_out: Mutex::default(),
         }
     }
 
@@ -1312,6 +1381,108 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// An rbw whose version is in `version`, which notes the lists it is
+    /// asked for in `asked`, and fails as `plain` and `option` say.
+    fn listing(name: &str, version: &str) -> (PathBuf, RbwBackend) {
+        let dir =
+            std::env::temp_dir().join(format!("rbw-desktop-list-{name}-{}", std::process::id()));
+        let backend = scripted(
+            &dir,
+            r#"fails() { if [ -e "$1" ]; then cat "$1" >&2; exit 1; fi; }
+            items='{"id":"1","type":2,"name":"Note"},{"id":"2","type":99,"name":"New kind"}'
+            case "$*" in
+            --version) echo "rbw-ng $(cat version)" ;;
+            "item list") echo plain >>asked; fails plain; echo "[$items]" ;;
+            "item list --with-left-out")
+                echo option >>asked
+                fails option
+                echo "{\"items\":[$items],\"leftOut\":[{\"id\":\"3\",\"type\":null,\"code\":\"unsupported\"}]}"
+                ;;
+            esac"#,
+        );
+        std::fs::write(dir.join("version"), version).unwrap();
+        (dir, backend)
+    }
+
+    /// The lists `rbw` was asked for since the last time.
+    fn asked(dir: &Path) -> String {
+        let asked = std::fs::read_to_string(dir.join("asked")).unwrap_or_default();
+        std::fs::remove_file(dir.join("asked")).ok();
+        asked.replace('\n', " ").trim().to_string()
+    }
+
+    fn fails_with(dir: &Path, list: &str, code: &str) {
+        let error = format!(r#"{{"code":"{code}","message":"m"}}"#);
+        std::fs::write(dir.join(list), error).unwrap();
+    }
+
+    #[test]
+    fn what_the_list_leaves_out_comes_after_the_list() {
+        let (dir, backend) = listing("new", "1.23.0");
+        let id = AccountId::default();
+        // at first the plain list, which never waits for the server
+        let list = backend.items(&id).unwrap();
+        assert_eq!((list.items.len(), list.left_out), (1, None));
+        assert_eq!(asked(&dir), "plain");
+        // offline, with a vault from before: the list stays quick
+        fails_with(&dir, "option", "network");
+        assert_eq!(backend.left_out(&id), Err(Error::Offline));
+        assert_eq!(backend.items(&id).unwrap().left_out, None);
+        assert_eq!(asked(&dir), "option plain");
+        // once the vault can tell, one call gives both: the entry rbw left
+        // out and the one of a kind only rbw knows
+        std::fs::remove_file(dir.join("option")).unwrap();
+        assert_eq!(backend.left_out(&id), Ok(2));
+        let list = backend.items(&id).unwrap();
+        assert_eq!((list.items.len(), list.left_out), (1, Some(2)));
+        assert_eq!(asked(&dir), "option option");
+        // for this account only
+        assert_eq!(
+            backend.items(&AccountId::new("work")).unwrap().left_out,
+            None
+        );
+        assert_eq!(asked(&dir), "plain");
+        // it no longer can, as when an older rbw wrote the vault: the list
+        // still shows, and at once the next time
+        fails_with(&dir, "option", "network");
+        assert_eq!(backend.items(&id).unwrap().left_out, None);
+        assert_eq!(backend.items(&id).unwrap().left_out, None);
+        assert_eq!(asked(&dir), "option plain plain");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_entry_no_longer_hides_the_others() {
+        let (dir, backend) = listing("damaged", "1.23.0");
+        let id = AccountId::default();
+        fails_with(&dir, "plain", "other");
+        let list = backend.items(&id).unwrap();
+        assert_eq!((list.items.len(), list.left_out), (1, Some(2)));
+        assert_eq!(asked(&dir), "plain option");
+        // when that fails too, the error is the list's own
+        let work = AccountId::new("work");
+        fails_with(&dir, "option", "network");
+        assert_eq!(backend.items(&work), Err(Error::Other("m".into())));
+        asked(&dir);
+        // a closed vault is asked once
+        fails_with(&dir, "plain", "locked");
+        assert_eq!(backend.items(&work), Err(Error::Locked));
+        assert_eq!(asked(&dir), "plain");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_older_rbw_is_never_asked_what_it_leaves_out() {
+        let (dir, backend) = listing("old", "1.22.1");
+        let id = AccountId::default();
+        let list = backend.items(&id).unwrap();
+        // what it lists of a kind this version doesn't know still counts
+        assert_eq!((list.items.len(), list.left_out), (1, Some(1)));
+        assert_eq!(backend.left_out(&id), Ok(1));
+        assert_eq!(asked(&dir), "plain plain");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn an_icon_that_comes_after_the_sign_out_is_not_kept() {
         let dir = std::env::temp_dir().join(format!("rbw-desktop-late-{}", std::process::id()));
@@ -1334,6 +1505,7 @@ mod tests {
         let item = fake
             .items(&account)
             .unwrap()
+            .items
             .into_iter()
             .find(|item| icon::icon_host(item).is_some())
             .unwrap();

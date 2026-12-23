@@ -16,8 +16,8 @@ use gpui::base::input::{InputEvent, InputState};
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, DragMoveEvent, Entity, EventEmitter,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
-    Render, ScrollStrategy, Styled as _, Subscription, Task, UniformListScrollHandle, WeakEntity,
-    Window, actions, div, px,
+    Render, ScrollStrategy, SharedString, Styled as _, Subscription, Task, UniformListScrollHandle,
+    WeakEntity, Window, actions, div, px,
 };
 use rbw_desktop_core::{
     Account, AccountId, Error, Folder, FolderId, Item, ItemId, ItemKind, ItemSummary, SortOrder,
@@ -330,6 +330,7 @@ fn icons_ahead(
 /// What the vault's items load with.
 struct Loaded {
     items: Vec<Indexed>,
+    left_out: Option<usize>,
     holds: Holds,
     folders: Vec<Folder>,
     recent: Vec<ItemId>,
@@ -425,6 +426,11 @@ pub struct VaultView {
     /// leaves.
     sync_trouble: Option<SyncTrouble>,
     sync_trouble_shown: bool,
+    /// How many items of the vault can't be shown, for the sidebar, and
+    /// what it says of them, kept while that leaves.
+    left_out: usize,
+    left_out_note: SharedString,
+    left_out_task: Task<()>,
     locking: bool,
     lock_task: Task<()>,
     /// The item being moved to the trash, until the backend answers.
@@ -521,6 +527,9 @@ impl VaultView {
             sync_task: Task::ready(()),
             sync_trouble: None,
             sync_trouble_shown: false,
+            left_out: 0,
+            left_out_note: SharedString::default(),
+            left_out_task: Task::ready(()),
             locking: false,
             lock_task: Task::ready(()),
             deleting: None,
@@ -556,8 +565,10 @@ impl VaultView {
             this.recent = cached.recent;
             this.refilter(cx);
             if cached.stale || cached.last_sync != this.last_sync {
+                this.set_left_out(cached.left_out.unwrap_or_default(), cx);
                 this.reload(cx);
             } else {
+                this.follow_left_out(cached.left_out, cx);
                 this.read_icons_ahead(cx);
             }
         } else {
@@ -666,7 +677,8 @@ impl VaultView {
         self.load_task = backend::request(
             cx,
             move |backend| {
-                let items = index(backend.items(&account)?);
+                let list = backend.items(&account)?;
+                let (items, left_out) = (index(list.items), list.left_out);
                 let folders = backend.folders(&account)?;
                 // Without them, the list is still worth showing.
                 let recent = backend.recent_items(&account).unwrap_or_default();
@@ -682,6 +694,7 @@ impl VaultView {
                 Ok(Loaded {
                     holds: Holds::of(&items),
                     items,
+                    left_out,
                     folders,
                     recent,
                     icons,
@@ -720,6 +733,7 @@ impl VaultView {
                             VaultSnapshot {
                                 last_sync: this.last_sync,
                                 items: cached_items,
+                                left_out: loaded.left_out,
                                 folders: loaded.folders.clone(),
                                 recent: loaded.recent.clone(),
                                 stale: false,
@@ -727,6 +741,7 @@ impl VaultView {
                             cx,
                         );
                         this.items = Load::Ready(Arc::new(loaded.items));
+                        this.follow_left_out(loaded.left_out, cx);
                         this.holds = loaded.holds;
                         this.folders = loaded.folders;
                         this.recent = vault_cache::recent(&account, loaded.recent, cx);
@@ -742,6 +757,41 @@ impl VaultView {
                 this.refilter(cx);
             },
         );
+    }
+
+    /// Takes how many items the list can't show, or asks for it when the
+    /// list couldn't say: that may wait for the server, which the list must
+    /// not. Without an answer, such as offline, nothing is said, and the
+    /// next load after a sync asks again.
+    fn follow_left_out(&mut self, count: Option<usize>, cx: &mut Context<Self>) {
+        if let Some(count) = count {
+            self.left_out_task = Task::ready(());
+            self.set_left_out(count, cx);
+            return;
+        }
+        let account = self.account_id();
+        self.left_out_task = backend::request_network(
+            cx,
+            move |backend| backend.left_out(&account),
+            |this, result, cx| match result {
+                Ok(count) => {
+                    vault_cache::left_out(&this.account.id, count, cx);
+                    this.set_left_out(count, cx);
+                }
+                Err(error) => log::info!("what the list leaves out isn't known: {error}"),
+            },
+        );
+    }
+
+    fn set_left_out(&mut self, count: usize, cx: &mut Context<Self>) {
+        if count == self.left_out {
+            return;
+        }
+        self.left_out = count;
+        if let Some(note) = left_out_note(count) {
+            self.left_out_note = note;
+        }
+        cx.notify();
     }
 
     /// The rows that arrived fade in once: after that they are rows like
@@ -1344,6 +1394,15 @@ impl VaultView {
     }
 }
 
+/// What the sidebar says of the items that can't be shown.
+fn left_out_note(count: usize) -> Option<SharedString> {
+    match count {
+        0 => None,
+        1 => Some("1 item can't be shown here. Try the web vault.".into()),
+        _ => Some(format!("{count} items can't be shown here. Try the web vault.").into()),
+    }
+}
+
 /// The item that takes the place of the one at `index` when it goes: the
 /// next, or the one before it at the end of the list.
 fn neighbour(items: &[ItemId], index: usize) -> Option<ItemId> {
@@ -1587,6 +1646,13 @@ mod tests {
         assert!(!both.admits(&with_code) && !both.admits(&shared));
         assert!(Only::default().admits(&shared) && !Only::default().any());
         assert!(Filter::NoFolder.admits(&shared));
+    }
+
+    #[test]
+    fn only_items_that_are_missing_are_said() {
+        assert_eq!(left_out_note(0), None);
+        assert!(left_out_note(1).unwrap().starts_with("1 item can't"));
+        assert!(left_out_note(2).unwrap().starts_with("2 items can't"));
     }
 
     #[test]

@@ -84,8 +84,13 @@ rbw-ng's `docs/scripting.md` says more.
 `ItemSummary::editable` and `Item::editable` say whether an item can be
 edited and deleted: items in read-only collections can't. Every item can be
 marked favourite and moved between folders, which change only what belongs to
-the account and send no secrets. Item kinds this version doesn't know are
-left out of the list.
+the account and send no secrets. Items that this version can't show, damaged
+or of a kind or format it doesn't know, aren't in the list;
+`ItemList::left_out` is how many, or `None` when `items` can't say without the
+server. `left_out` then finds out, syncing first if the vault's local copy is
+one that rbw-ng wrote before 1.23, and from then on `items` says it. When one
+damaged item keeps rbw's plain list from showing any, `items` asks for the
+list that leaves it out, which syncs such an older copy too.
 
 To edit an item, change a copy of its `Item::data`: it carries the version
 of the item it was read at (`ItemData::revision`), and `edit_item` fails with
@@ -159,9 +164,9 @@ The fake backend has knobs for the interface's states: `set_latency` and
 `set_latency_of` one `Operation`, `fail_next` and `fail` one `Operation`
 until `succeed`, `set_offline`, `set_touch_id`, `sign_out_now` and
 `unlock_now` an account, `stop_syncing` one, `set_sso_wait` for the browser
-of an email with `+sso@`, `set_ssh_supported` and `set_ssh_uses` for the
-SSH agent's states, `set_other_rbw` and `set_command_line_on_path`. A
-self-hosted address with
+of an email with `+sso@`, `set_left_out` for the items the list can't show,
+`set_ssh_supported` and `set_ssh_uses` for the SSH agent's states,
+`set_other_rbw` and `set_command_line_on_path`. A self-hosted address with
 `.invalid` in it leads to no Bitwarden server.
 
 ## How it maps to rbw
@@ -188,7 +193,8 @@ pass for an option.
 | `sign_out`, `remove_account` | `rbw config show`, then `rbw purge`; `rbw purge --all` |
 | `unlock`, `unlock_with_touch_id`, `lock` | `rbw unlock --password-stdin`, `rbw unlock --touch-id`, `rbw lock` |
 | `sync` | `rbw sync` |
-| `items`, `item`, `unlock_item` | `rbw item list`, `rbw item get ID`, `rbw item unlock ID --password-stdin` |
+| `items`, `left_out` | `rbw item list`, with `--with-left-out` once the local copy can tell (rbw-ng 1.23) |
+| `item`, `unlock_item` | `rbw item get ID`, `rbw item unlock ID --password-stdin` |
 | `create_item`, `edit_item`, `delete_item` | `rbw item create`, `rbw item edit ID`, `rbw item delete ID` |
 | `set_favorite`, `move_item` | `rbw item favorite ID true\|false`, `rbw item move ID [FOLDER]` |
 | `folders`, `create_folder` | `rbw folder list`, `rbw folder create NAME` |

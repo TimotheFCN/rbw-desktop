@@ -33,6 +33,7 @@ states, in the vault:
   reprompt-wrong a wrong master password for it
   no-icons       the vault with website icons off
   generator      the password generator's popover
+  left-out       items that can't be shown, said in the sidebar
   sync-stopped   the vault not synced for three days
 
 locking and signing in:
@@ -176,6 +177,7 @@ save-refused | delete-refused) state_demo=unlocked,refused ;;
 sign-in-refused) state_demo=first-run,refused ;;
 wrong-server) state_demo=first-run ;;
 other-rbw) state_demo=unlocked,other-rbw ;;
+left-out) state_demo=unlocked,left-out ;;
 sync-stopped | settings-sync) state_demo=unlocked,sync-stopped ;;
 login-ended) state_demo=login-ended ;;
 settings-cli-on) state_demo=unlocked,cli-on ;;
@@ -245,7 +247,7 @@ act() {
 	local footer_x=60 footer_y=$((height - 7 - 19))
 	case $state in
 	vault | gallery | lock | lock-touch-id | first-run | signed-out | no-rbw | old-rbw | no-icons) ;;
-	other-rbw | sync-stopped | login-ended) ;;
+	other-rbw | left-out | sync-stopped | login-ended) ;;
 	panel | panel-locked | panel-touch-id | panel-signed-out) ;;
 	panel-search) xdotool type --delay 60 git ;;
 	panel-copied) xdotool key Return ;;

@@ -460,6 +460,11 @@ impl Version {
             .is_some_and(|numbers| Some(numbers) >= self::numbers(REQUIRED_RBW))
     }
 
+    /// Whether this is rbw-ng `release` or a later one.
+    pub fn since(&self, release: [u64; 3]) -> bool {
+        self.numbers.is_some_and(|numbers| numbers >= release)
+    }
+
     /// rbw-ng's version number; `None` for another program.
     pub fn rbw_ng(&self) -> Option<&str> {
         self.numbers.map(|_| self.text.as_str())

@@ -5,8 +5,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::{
     Card, CustomField, FieldValue, Folder, FolderId, Identity, Item, ItemContent, ItemData, ItemId,
-    ItemKind, ItemSummary, Login, Revision, Secret, Server, SshKey, SshKeySummary, UriMatch,
-    VerificationCode, Website, ssh,
+    ItemKind, ItemList, ItemSummary, Login, Revision, Secret, Server, SshKey, SshKeySummary,
+    UriMatch, VerificationCode, Website, ssh,
 };
 
 const LOGIN: u8 = 1;
@@ -193,6 +193,36 @@ fn kind(ty: u8) -> Option<ItemKind> {
         SSH_KEY => ItemKind::SshKey,
         _ => return None,
     })
+}
+
+/// What `rbw item list --with-left-out` prints. An entry is in one of the
+/// two.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WithLeftOutJson {
+    items: Vec<ItemJson>,
+    /// The entries that rbw can't show; how many there are is enough.
+    left_out: Vec<serde::de::IgnoredAny>,
+}
+
+impl WithLeftOutJson {
+    pub fn list(self) -> ItemList {
+        let rbws = self.left_out.len();
+        let mut list = item_list(self.items);
+        list.left_out = list.left_out.map(|kinds| kinds + rbws);
+        list
+    }
+}
+
+/// The items as the list shows them. Those of a kind this version doesn't
+/// know count as left out, as far as rbw lists them.
+pub fn item_list(items: Vec<ItemJson>) -> ItemList {
+    let all = items.len();
+    let items: Vec<_> = items.into_iter().filter_map(ItemJson::summary).collect();
+    ItemList {
+        left_out: Some(all - items.len()),
+        items,
+    }
 }
 
 impl ItemJson {

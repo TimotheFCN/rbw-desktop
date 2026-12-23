@@ -26,7 +26,7 @@ installed, Settings says so next to it and the main window once
 
 `RBW_DESKTOP_DEMO`, set even empty, runs it on `FakeBackend` instead
 (`demo.rs`): without words both demo accounts start locked; `first-run`,
-`unlocked`, `signed-out`, `touch-id`, `touch-id-cancel`, `slow`, `offline`, `refused`, `refused-long`, `sync-stopped`,
+`unlocked`, `signed-out`, `touch-id`, `touch-id-cancel`, `slow`, `offline`, `refused`, `refused-long`, `left-out`, `sync-stopped`,
 `login-ended`, `no-rbw`, `old-rbw`, `other-rbw`, `cli-on`, `cli-off-path`, `no-icons`, `big`, `panel`, `settings`, `new-item` and the
 `ssh-*` words, comma-separated, reach the other states (`demo.rs` lists
 them); `panel` opens the menu bar panel alone, as a click on the item
@@ -151,7 +151,8 @@ last window and opening it again from the tray, the lock timeout, the SSH
 agent set up and removed with the vault staying unlocked, sign out, which
 keeps the account, its settings and its SSH agent (without keys to offer),
 signing in to it again by adding it, removing it, which one signed in to
-while the question waits isn't, the
+while the question waits isn't, an entry
+on the server that nobody can open, which the sidebar says is missing, the
 server gone while the vault turns three days old, then back, and
 Quit from the tray. Each step is
 checked with the `rbw` command line in the same `HOME`, or the clipboard

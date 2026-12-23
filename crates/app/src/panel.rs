@@ -491,16 +491,17 @@ impl QuickPanel {
         self.load_task = backend::request(
             cx,
             move |backend| {
-                let items = vault::index(backend.items(&account)?);
+                let list = backend.items(&account)?;
+                let (items, left_out) = (vault::index(list.items), list.left_out);
                 let recent_ids = backend.recent_items(&account)?;
                 let recent = recent_indices(&items, &recent_ids);
                 let first = recent.iter().map(|&index| &*items[index].summary);
                 let icons = icons::read_cached(backend, &account, first);
-                Ok((items, recent_ids, icons))
+                Ok((items, left_out, recent_ids, icons))
             },
             move |this, result, cx| {
                 match result {
-                    Ok((items, recent_ids, icons)) => {
+                    Ok((items, left_out, recent_ids, icons)) => {
                         Icons::global(cx).update(cx, |known, cx| known.insert_cached(icons, cx));
                         let recent = vault_cache::recent(&for_cache, recent_ids.clone(), cx);
                         // Populate the shared cache only if the main window hasn't
@@ -517,6 +518,7 @@ impl QuickPanel {
                                 VaultSnapshot {
                                     last_sync,
                                     items: summaries,
+                                    left_out,
                                     folders,
                                     recent: recent_ids,
                                     stale: true,

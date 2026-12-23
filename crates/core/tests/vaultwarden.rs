@@ -207,7 +207,7 @@ fn against_vaultwarden() {
     backend.delete_item(&id, &old.id).unwrap();
     assert_eq!(backend.item(&id, &old.id), Err(Error::NotFound));
     // and the two organization items that vaultwarden.sh made
-    let items = backend.items(&id).unwrap();
+    let items = backend.items(&id).unwrap().items;
     assert_eq!(items.len(), 6);
 
     // an item that asks for the master password again
@@ -235,6 +235,7 @@ fn against_vaultwarden() {
         backend
             .items(&id)
             .unwrap()
+            .items
             .iter()
             .any(|item| item.id == bank.id && item.favorite)
     );
@@ -331,6 +332,7 @@ fn against_vaultwarden() {
     let github = backend
         .items(&id)
         .unwrap()
+        .items
         .into_iter()
         .find(|item| item.id == created.id)
         .unwrap();
@@ -405,7 +407,7 @@ fn against_vaultwarden() {
         Err(Error::WrongPassword)
     );
     backend.unlock(&id, &password).unwrap();
-    assert_eq!(backend.items(&id).unwrap().len(), 6);
+    assert_eq!(backend.items(&id).unwrap().items.len(), 6);
     assert_eq!(backend.item(&id, &bank.id), Err(Error::RepromptRequired));
 
     // an account with two-step login
@@ -450,7 +452,7 @@ fn against_vaultwarden() {
         .unwrap();
     let signed_in = backend.account(&other).unwrap();
     assert_eq!(signed_in.state, LockState::Unlocked);
-    assert!(backend.items(&other).unwrap().is_empty());
+    assert!(backend.items(&other).unwrap().items.is_empty());
 
     // an account that registers the device with its API key
     let api_key_email = env("RBW_DESKTOP_TEST_API_KEY_EMAIL");
@@ -491,7 +493,7 @@ fn against_vaultwarden() {
     settings.lock_timeout = Duration::from_secs(300);
     backend.set_account_settings(&id, &settings).unwrap();
     let config = rbw(&id, &["config", "show"]);
-    let items = backend.items(&id).unwrap();
+    let items = backend.items(&id).unwrap().items;
     backend.item_used(&id, &items[0].id).unwrap();
     // copies of the vault that an agent told to stop hadn't moved into
     // place go too, but not those of another address
@@ -540,7 +542,7 @@ fn against_vaultwarden() {
     // there is no identity provider to sign in through
     assert!(rbw(&id, &["config", "unset", "sso_id"]).1);
     backend.sign_in(&id, &password, None, &watch).unwrap();
-    assert_eq!(backend.items(&id).unwrap().len(), items.len());
+    assert_eq!(backend.items(&id).unwrap().items.len(), items.len());
     let config = rbw(&id, &["config", "show"]).0;
     assert!(config.contains("vault.example.com") && config.contains("X-Example"));
 

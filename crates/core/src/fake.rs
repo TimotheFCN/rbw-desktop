@@ -15,10 +15,10 @@ use rand::seq::IndexedRandom as _;
 
 use crate::{
     Account, AccountId, AccountSettings, Backend, CommandLineTool, Error, Folder, FolderId,
-    GeneratorOptions, IconFormat, Item, ItemContent, ItemData, ItemId, ItemSummary, LockState,
-    LoginCode, OtherRbw, Preferences, Result, Secret, Server, SignInWatch, SshAgentStatus,
-    SshKeySummary, SshService, SshUses, SsoPage, ToolState, TwoStepMethod, VerificationCode,
-    WebsiteIcon, icon, ssh,
+    GeneratorOptions, IconFormat, Item, ItemContent, ItemData, ItemId, ItemList, ItemSummary,
+    LockState, LoginCode, OtherRbw, Preferences, Result, Secret, Server, SignInWatch,
+    SshAgentStatus, SshKeySummary, SshService, SshUses, SsoPage, ToolState, TwoStepMethod,
+    VerificationCode, WebsiteIcon, icon, ssh,
 };
 
 /// A call to the backend, to make that one fail or wait.
@@ -37,6 +37,7 @@ pub enum Operation {
     Lock,
     Sync,
     Items,
+    LeftOut,
     Item,
     UnlockItem,
     CreateItem,
@@ -104,6 +105,10 @@ struct FakeAccount {
     sync_error: Option<Error>,
     settings: AccountSettings,
     items: Vec<Item>,
+    // how many more the list can't show, and whether it says so before
+    // left_out is asked
+    left_out: usize,
+    says_left_out: bool,
     folders: Vec<Folder>,
     // items that ask for the password again, unlocked, with their last read
     unlocked_items: HashMap<ItemId, Instant>,
@@ -154,6 +159,8 @@ impl FakeBackend {
                     ssh_confirm: false,
                 },
                 items: demo.items,
+                left_out: 0,
+                says_left_out: true,
                 folders: demo.folders,
                 unlocked_items: HashMap::new(),
                 recent: demo.recent,
@@ -300,6 +307,16 @@ impl FakeBackend {
     pub fn add_logins(&self, account: &AccountId, count: usize) {
         if let Ok(account) = self.state().account_mut(account) {
             account.items.extend(demo::many_logins(count));
+        }
+    }
+
+    /// Makes the account's vault have `count` items more than it lists. With
+    /// `ask`, the list says it only once [`Backend::left_out`] was asked, as
+    /// with a vault from an older rbw.
+    pub fn set_left_out(&self, account: &AccountId, count: usize, ask: bool) {
+        if let Ok(account) = self.state().account_mut(account) {
+            account.left_out = count;
+            account.says_left_out = !ask;
         }
     }
 
@@ -769,6 +786,8 @@ impl Backend for FakeBackend {
                 ssh_confirm: false,
             },
             items: vec![],
+            left_out: 0,
+            says_left_out: true,
             folders: vec![],
             unlocked_items: HashMap::new(),
             recent: vec![],
@@ -890,8 +909,20 @@ impl Backend for FakeBackend {
         synced
     }
 
-    fn items(&self, account: &AccountId) -> Result<Vec<ItemSummary>> {
-        Ok(self.call(Operation::Items)?.unlocked(account)?.summaries())
+    fn items(&self, account: &AccountId) -> Result<ItemList> {
+        let mut state = self.call(Operation::Items)?;
+        let account = state.unlocked(account)?;
+        Ok(ItemList {
+            items: account.summaries(),
+            left_out: account.says_left_out.then_some(account.left_out),
+        })
+    }
+
+    fn left_out(&self, account: &AccountId) -> Result<usize> {
+        let mut state = self.online(Operation::LeftOut)?;
+        let account = state.unlocked(account)?;
+        account.says_left_out = true;
+        Ok(account.left_out)
     }
 
     fn item(&self, account: &AccountId, item: &ItemId) -> Result<Item> {
@@ -1274,9 +1305,23 @@ mod tests {
     }
 
     #[test]
+    fn what_the_list_leaves_out() {
+        let fake = unlocked();
+        assert_eq!(fake.items(&personal()).unwrap().left_out, Some(0));
+        fake.set_left_out(&personal(), 2, true);
+        assert_eq!(fake.items(&personal()).unwrap().left_out, None);
+        fake.set_offline(true);
+        assert_eq!(fake.left_out(&personal()), Err(Error::Offline));
+        assert_eq!(fake.items(&personal()).unwrap().left_out, None);
+        fake.set_offline(false);
+        assert_eq!(fake.left_out(&personal()), Ok(2));
+        assert_eq!(fake.items(&personal()).unwrap().left_out, Some(2));
+    }
+
+    #[test]
     fn demo_data_is_believable() {
         let fake = unlocked();
-        let items = fake.items(&personal()).unwrap();
+        let items = fake.items(&personal()).unwrap().items;
         assert!((35..=45).contains(&items.len()), "{}", items.len());
         for kind in [
             ItemKind::Login,
@@ -1367,7 +1412,7 @@ mod tests {
         };
         fake.sign_in(&id, &password, Some(&right), &watch).unwrap();
         assert_eq!(fake.account(&id).unwrap().state, LockState::Unlocked);
-        assert!(fake.items(&id).unwrap().is_empty());
+        assert!(fake.items(&id).unwrap().items.is_empty());
 
         let other = fake
             .add_account(&Server::BitwardenCom, "sam+device@example.com")
@@ -1444,6 +1489,7 @@ mod tests {
         let read_only = fake
             .items(&id)
             .unwrap()
+            .items
             .into_iter()
             .find(|item| !item.editable)
             .unwrap();
@@ -1481,6 +1527,7 @@ mod tests {
         let bank = fake
             .items(&id)
             .unwrap()
+            .items
             .into_iter()
             .find(|item| item.reprompt && item.has_code)
             .unwrap();
@@ -1524,6 +1571,7 @@ mod tests {
         let item = fake
             .items(&id)
             .unwrap()
+            .items
             .into_iter()
             .find(|item| item.has_code)
             .unwrap();
@@ -1603,6 +1651,7 @@ mod tests {
         let logins: Vec<_> = fake
             .items(&id)
             .unwrap()
+            .items
             .into_iter()
             .filter(|item| item.kind == ItemKind::Login)
             .collect();
@@ -1752,7 +1801,7 @@ mod tests {
         settings.lock_timeout = Duration::from_secs(60);
         fake.set_account_settings(&id, &settings).unwrap();
         fake.stop_syncing(&id, Duration::from_secs(60), Error::NotSignedIn);
-        let items = fake.items(&id).unwrap();
+        let items = fake.items(&id).unwrap().items;
         let before = fake.account(&id).unwrap();
 
         fake.sign_out(&id).unwrap();
@@ -1779,7 +1828,7 @@ mod tests {
         let password = Secret::from(FakeBackend::PASSWORD);
         fake.sign_in(&id, &password, Some(&code), &SignInWatch::default())
             .unwrap();
-        assert_eq!(fake.items(&id).unwrap().len(), items.len());
+        assert_eq!(fake.items(&id).unwrap().items.len(), items.len());
 
         fake.sign_out(&id).unwrap();
         fake.remove_account(&id).unwrap();

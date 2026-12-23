@@ -106,6 +106,12 @@ find a password, copy it and save a new one without reading anything.
   Cmd/Ctrl-Return saves; Escape asks before throwing changes away. The
   sheet grows and shrinks with its fields, and scrolls inside once it is
   as tall as the window.
+* When the vault holds items the app can't show (damaged, or of a kind or
+  format it doesn't know), the sidebar says over the account, in a caption's
+  size, how many and to try the web vault, which may not open a damaged one
+  either. Nothing shows when there are none, and it is no warning: there is
+  nothing to do about it here. The list never waits to know. The menu bar
+  panel says nothing.
 * When the server refuses what someone just asked for (signing in, saving,
   deleting, Sync Now), the app says so and quotes the server's reason when
   it gives one, such as notes that are too long: only the server knows what

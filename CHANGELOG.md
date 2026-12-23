@@ -15,6 +15,8 @@
 * When the server refuses a sign-in or a change and says why, such as notes
   that are too long, the app shows its reason. It only said "The server
   refused the request."
+* When the vault holds items the app can't show, such as damaged ones, the
+  sidebar says how many, and to try the web vault.
 
 ### Changed
 
@@ -47,7 +49,8 @@
   still being fetched or, when the app quits right after, the icons and the
   ids of the items used last.
 * One item in the encryption format of very old accounts no longer keeps
-  the whole vault from loading. That item is left out of the list.
+  the whole vault from loading, nor does a damaged one. That item is left
+  out of the list.
 * The SSH agent signs with ECDSA keys, and no longer offers security keys
   (`sk-` types) kept in the vault, which it can't sign with.
 * An SSO login that the browser never finishes gives up after 10 minutes.

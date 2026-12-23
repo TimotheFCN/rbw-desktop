@@ -23,6 +23,18 @@ pub enum ItemKind {
     SshKey,
 }
 
+/// The items of a vault, as [`Backend::items`](crate::Backend::items) lists
+/// them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ItemList {
+    pub items: Vec<ItemSummary>,
+    /// How many items the vault has besides, that this version can't show:
+    /// damaged ones, and ones in a format or of a kind it doesn't know.
+    /// `None` when only [`Backend::left_out`](crate::Backend::left_out) can
+    /// say, as it may have to ask the server.
+    pub left_out: Option<usize>,
+}
+
 /// An item as the vault lists it: what the list and search need, without
 /// secrets.
 #[derive(Clone, Debug, PartialEq, Eq)]

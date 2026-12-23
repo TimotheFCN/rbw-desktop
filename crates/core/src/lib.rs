@@ -40,7 +40,7 @@ pub use generator::{CharacterClasses, Characters, GeneratorOptions, Strength};
 pub use icon::{IconFormat, WebsiteIcon, host_from_uri};
 pub use item::{
     Card, CustomField, FieldValue, Folder, FolderId, Identity, Item, ItemContent, ItemData, ItemId,
-    ItemKind, ItemSummary, Login, Revision, SshKey, UriMatch, VerificationCode, Website,
+    ItemKind, ItemList, ItemSummary, Login, Revision, SshKey, UriMatch, VerificationCode, Website,
 };
 pub use rbw::{RBW_ENV, REQUIRED_RBW, RbwBackend, session_dir};
 pub use secret::Secret;
@@ -126,7 +126,15 @@ pub trait Backend: Send + Sync {
     /// also syncs on its own.
     fn sync(&self, account: &AccountId) -> Result<()>;
 
-    fn items(&self, account: &AccountId) -> Result<Vec<ItemSummary>>;
+    /// The vault's items, from the local copy. It waits for the server only
+    /// when the local copy can't be listed without it.
+    fn items(&self, account: &AccountId) -> Result<ItemList>;
+
+    /// [`ItemList::left_out`] when [`Backend::items`] couldn't say it: how
+    /// many items the vault has that `items` doesn't list. It can sync the
+    /// vault first, so it can take as long as [`Backend::sync`] and fail as
+    /// it does.
+    fn left_out(&self, account: &AccountId) -> Result<usize>;
 
     /// The item with its secrets. Fails with [`Error::RepromptRequired`] for
     /// an item that asks for the master password again and isn't unlocked.

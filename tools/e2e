@@ -672,6 +672,49 @@ until_true "[[ \$(query 'len(j)' '' profiles --json) == 1 ]]" || true
 until_true "! alert_waits" || true
 step removed "[[ \$(query 'len(j)' '' profiles --json) == 1 && ! -e $XDG_CONFIG_HOME/rbw && ! -e $units/rbw-agent.service ]]"
 
+# An entry that nobody can open, put on the server with the token rbw keeps:
+# the vault still shows its items, and says over the account that one is
+# missing, until the entry is gone from the server.
+damaged_entry() {
+	python3 -I - "$XDG_CACHE_HOME/rbw-$profile" "$server" "$@" <<'PY'
+import base64, json, pathlib, sys, urllib.request
+cache, server, method, path = sys.argv[1:]
+(db,) = pathlib.Path(cache).glob("*.json")
+zeros = lambda count: base64.b64encode(bytes(count)).decode()
+name = f"2.{zeros(16)}|{zeros(16)}|{zeros(32)}"
+def call(method, path, body=None):
+    request = urllib.request.Request(
+        server + path, method=method, data=json.dumps(body).encode() if body else None,
+        headers={"Content-Type": "application/json",
+                 "Authorization": "Bearer " + json.loads(db.read_text())["access_token"]})
+    with urllib.request.urlopen(request) as response:
+        answer = response.read()
+    return json.loads(answer) if answer else {}
+if method == "DELETE":
+    call(method, path)
+else:
+    account = call("GET", "/api/accounts/profile")["id"]
+    entry = {"type": 2, "name": name, "secureNote": {"type": 0}, "encryptedFor": account}
+    print(call(method, path, entry)["id"])
+PY
+}
+left_out() { query 'len(j["leftOut"])' "$profile" item list --with-left-out; }
+# Sync Now while the app syncs waits for that sync, which may have asked the
+# server too early to find what changed: then it's asked once more.
+sync_until() {
+	for _ in 1 2 3; do keys ctrl+r; until_true "$1" && return 0; done
+}
+cli "$profile" sync
+until_true "! sidebar_shows 95 30" || true
+damaged=$(damaged_entry POST /api/ciphers)
+beside=$(echo '{"type":2,"name":"E2E beside it"}' | query 'j["id"]' "$profile" item create)
+sync_until "[[ \$(left_out) == 1 ]] && sidebar_shows 95 30" || true
+step left-out "[[ \$(left_out) == 1 ]] && sidebar_shows 95 30 && shows 235 60 200 30"
+damaged_entry DELETE "/api/ciphers/$damaged" >/dev/null
+cli "$profile" item delete -- "$beside" >/dev/null
+sync_until "[[ \$(left_out) == 0 ]] && ! sidebar_shows 95 30" || true
+step left-out-no-more "[[ \$(left_out) == 0 ]] && ! sidebar_shows 95 30"
+
 # The server goes away, and the second account's vault is made to look three
 # days old. Half a minute later the app tries another sync by itself, then
 # says so; its Sync Now tries again, and once the server is back, the note

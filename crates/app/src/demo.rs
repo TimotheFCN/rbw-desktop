@@ -12,6 +12,7 @@
 //! * `offline`: calls that need the server fail;
 //! * `refused`: the server refuses sign-ins and changes, and says why;
 //!   `refused-long`: in one endless word;
+//! * `left-out`: the first account has two items that can't be shown;
 //! * `sync-stopped`: the first account last synced three days ago, and the
 //!   server can't be reached;
 //! * `login-ended`: the server ended the first account's login;
@@ -160,6 +161,13 @@ pub fn backend(demo: &str) -> Result<FakeBackend> {
                 },
             );
         }
+    }
+    if wants("left-out")
+        && let Some(id) = &first
+    {
+        // known a moment after the list, as with a vault from an older rbw
+        fake.set_left_out(id, 2, true);
+        fake.set_latency_of(Operation::LeftOut, Duration::from_millis(500));
     }
     if let Some(id) = &first {
         let hour = Duration::from_secs(60 * 60);

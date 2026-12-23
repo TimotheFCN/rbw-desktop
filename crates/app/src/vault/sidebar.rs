@@ -154,6 +154,24 @@ impl VaultView {
         motion::reveal("sync-trouble", self.sync_trouble_shown, block, window, cx)
     }
 
+    /// Over the account, while the vault has items that the list can't show:
+    /// how many, and where they are. Nothing can be done about them here, so
+    /// it is as quiet as a caption.
+    fn render_left_out(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let block = div()
+            // as the sync trouble's
+            .w(theme.metrics.sidebar_width)
+            .px(theme.metrics.sidebar_padding + px(6.))
+            .pt(px(10.))
+            .pb(px(6.))
+            .text_size(theme.metrics.small_text_size)
+            .line_height(relative(1.35))
+            .text_color(theme.colors.text_secondary)
+            .child(self.left_out_note.clone());
+        motion::reveal("left-out", self.left_out > 0, block, window, cx)
+    }
+
     pub(super) fn render_sidebar(
         &mut self,
         window: &mut Window,
@@ -307,6 +325,7 @@ impl VaultView {
             )
             .child(menu);
 
+        let left_out = self.render_left_out(window, cx);
         let sync_trouble = self.render_sync_trouble(window, cx);
         sidebar("sidebar")
             .child(header)
@@ -320,6 +339,7 @@ impl VaultView {
                     .px(padding)
                     .children(rows),
             )
+            .children(left_out)
             .children(sync_trouble)
             .child(account)
             .into_any_element()

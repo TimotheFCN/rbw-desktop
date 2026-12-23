@@ -21,6 +21,8 @@ pub struct VaultSnapshot {
     /// The account's last sync when the lists were read.
     pub last_sync: Option<SystemTime>,
     pub items: Vec<Arc<ItemSummary>>,
+    /// How many more the vault has that can't be shown, once known.
+    pub left_out: Option<usize>,
     pub folders: Vec<Folder>,
     /// The items used last, most recent first.
     pub recent: Vec<ItemId>,
@@ -87,6 +89,14 @@ impl VaultCache {
     pub fn put(&mut self, account: AccountId, snapshot: VaultSnapshot, cx: &mut Context<Self>) {
         self.accounts.insert(account, snapshot);
         cx.notify();
+    }
+
+    /// Keeps how many items can't be shown, which can be known later than
+    /// the others.
+    fn left_out(&mut self, account: &AccountId, count: usize) {
+        if let Some(snapshot) = self.accounts.get_mut(account) {
+            snapshot.left_out = Some(count);
+        }
     }
 
     /// Marks what was kept of the account as to be read again.
@@ -161,6 +171,13 @@ pub fn put(account: AccountId, snapshot: VaultSnapshot, cx: &mut App) {
     }
     if let Some(cache) = VaultCache::global(cx) {
         cache.update(cx, |cache, cx| cache.put(account, snapshot, cx));
+    }
+}
+
+/// [`VaultCache::left_out`] from anywhere.
+pub fn left_out(account: &AccountId, count: usize, cx: &mut App) {
+    if let Some(cache) = VaultCache::global(cx) {
+        cache.update(cx, |cache, _| cache.left_out(account, count));
     }
 }
 
