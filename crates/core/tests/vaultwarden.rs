@@ -202,6 +202,8 @@ fn against_vaultwarden() {
         panic!("not an SSH key");
     };
     assert!(read.public_key.starts_with("ssh-ed25519 "));
+    // the app recognises a key it sent by this
+    assert_eq!(read.private_key.expose().trim(), SSH_PRIVATE_KEY.trim());
 
     let mut note = ItemData::new(ItemKind::SecureNote);
     note.name = "Old".into();

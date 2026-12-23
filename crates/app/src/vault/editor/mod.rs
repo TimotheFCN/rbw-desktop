@@ -8,7 +8,7 @@
 mod form;
 mod sections;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use gpui::base::input::{InputEvent, InputState, TextareaState};
 use gpui::{
@@ -27,6 +27,7 @@ use crate::generator::{Generated, Generator};
 use crate::icons::Icons;
 use crate::reprompt::{Reprompt, Unlocked};
 use crate::secondary;
+use crate::vault_cache::VaultCache;
 use form::{FieldText, Key, SECRETS, Texts, WebsiteText};
 
 actions!(item_editor, [Cancel, Save, CancelNewFolder]);
@@ -255,6 +256,8 @@ pub struct ItemEditor {
     reprompt: Option<Entity<Reprompt>>,
     _reprompt_events: Option<Subscription>,
     saving: bool,
+    /// What a new item was sent as when its saving failed.
+    unsure: Unsure,
     vault: WeakEntity<VaultView>,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
@@ -405,6 +408,7 @@ impl ItemEditor {
             reprompt: None,
             _reprompt_events: None,
             saving: false,
+            unsure: Unsure::default(),
             vault,
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
@@ -822,11 +826,16 @@ impl ItemEditor {
         self.saving = true;
         cx.notify();
         let account = self.account.clone();
+        let created = change.created().cloned();
+        if created.is_some() && self.unsure.sent.is_empty() {
+            self.unsure.known = known_items(&account, cx);
+        }
+        let unsure = self.unsure.clone();
         self.task = backend::request_network_in(
             window,
             cx,
-            move |backend| change.save(backend, &account),
-            |this, result, window, cx| {
+            move |backend| change.save(backend, &account, &unsure),
+            move |this, result, window, cx| {
                 this.saving = false;
                 match result {
                     Ok(id) => {
@@ -853,7 +862,13 @@ impl ItemEditor {
                             })
                             .ok();
                     }
-                    Err(error) => this.problem = Some(backend::explain(&error)),
+                    Err(error) => {
+                        this.problem = Some(match (&created, &error) {
+                            (Some(_), Error::Timeout) => MAY_BE_SAVED.into(),
+                            _ => backend::explain(&error),
+                        });
+                        this.unsure.failed(created, &error);
+                    }
                 }
                 cx.notify();
             },
@@ -1008,11 +1023,29 @@ impl Change {
         changed.map(|favorite| Self::Favorite(id, favorite))
     }
 
-    fn save(self, backend: &dyn Backend, account: &AccountId) -> Result<ItemId> {
+    /// The new item this creates.
+    fn created(&self) -> Option<&ItemData> {
         match self {
-            Self::Create { data, favorite } => backend
-                .create_item(account, &data, favorite)
-                .map(|item| item.id),
+            Self::Create { data, .. } => Some(data),
+            _ => None,
+        }
+    }
+
+    fn save(self, backend: &dyn Backend, account: &AccountId, unsure: &Unsure) -> Result<ItemId> {
+        match self {
+            Self::Create { data, favorite } => {
+                if let Some(saved) = unsure.find(backend, account, data.content.kind())? {
+                    let id = saved.id.clone();
+                    // what was typed or starred since, if anything
+                    return match Self::of(Some(&saved), data, favorite) {
+                        Some(change) => change.save(backend, account, unsure),
+                        None => Ok(id),
+                    };
+                }
+                backend
+                    .create_item(account, &data, favorite)
+                    .map(|item| item.id)
+            }
             Self::Edit { id, data, favorite } => backend
                 .edit_item(account, &id, &data, favorite)
                 .map(|item| item.id),
@@ -1021,6 +1054,82 @@ impl Change {
             }
         }
     }
+}
+
+const MAY_BE_SAVED: &str = "rbw is taking too long to answer. The item may be saved already: Save \
+                            looks for it before adding it again.";
+
+/// A new item whose saving failed after it may have reached the server, as
+/// when the answer never came. Save again looks for it there first, as
+/// creating it again would make a second one.
+#[derive(Clone, Default)]
+struct Unsure {
+    /// The items there were before it was first sent.
+    known: HashSet<ItemId>,
+    /// What was sent, each time.
+    sent: Vec<ItemData>,
+}
+
+impl Unsure {
+    fn failed(&mut self, sent: Option<ItemData>, error: &Error) {
+        // a proxy that gave up waiting for the server is an error of the
+        // server too
+        if let Error::Timeout | Error::Offline | Error::Server { .. } = error {
+            self.sent.extend(sent);
+        }
+    }
+
+    /// The item as the server has it, if it was saved after all. Only one of
+    /// this kind: an item's kind can't change.
+    fn find(
+        &self,
+        backend: &dyn Backend,
+        account: &AccountId,
+        kind: ItemKind,
+    ) -> Result<Option<Item>> {
+        if self.sent.is_empty() {
+            return Ok(None);
+        }
+        backend.sync(account)?;
+        for listed in backend.items(account)?.items {
+            let may_be = listed.kind == kind
+                && listed.organization.is_none()
+                && !listed.reprompt
+                && !self.known.contains(&listed.id)
+                && self.sent.iter().any(|sent| sent.name == listed.name);
+            if !may_be {
+                continue;
+            }
+            let mut item = backend.item(account, &listed.id)?;
+            if let Some(sent) = self.sent.iter().find(|sent| is_saved_as(sent, &item.data)) {
+                // what rbw and the server added isn't a change to save
+                item.data = sent.clone();
+                return Ok(Some(item));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Whether a new item, sent so, is this one.
+fn is_saved_as(sent: &ItemData, saved: &ItemData) -> bool {
+    let mut saved = saved.clone();
+    saved.revision = None;
+    // rbw adds a key's public part and fingerprint
+    if let (ItemContent::SshKey(sent), ItemContent::SshKey(saved)) =
+        (&sent.content, &mut saved.content)
+        && sent.private_key.expose().trim() == saved.private_key.expose().trim()
+    {
+        *saved = sent.clone();
+    }
+    saved == *sent
+}
+
+fn known_items(account: &AccountId, cx: &App) -> HashSet<ItemId> {
+    VaultCache::global(cx)
+        .and_then(|cache| cache.read(cx).get(account))
+        .map(|vault| vault.items.iter().map(|item| item.id.clone()).collect())
+        .unwrap_or_default()
 }
 
 /// The fields of a kind, besides the name.
@@ -1199,10 +1308,13 @@ mod tests {
             fake.fail(Operation::SetFavorite, error.clone());
             // refused as a whole: there is nothing yet, so Save again is safe
             fake.fail(Operation::CreateItem, error.clone());
-            assert_eq!(create().save(&fake, &account), Err(error));
+            assert_eq!(
+                create().save(&fake, &account, &Unsure::default()),
+                Err(error)
+            );
             assert!(named(&fake, &account, "New").is_empty());
             fake.succeed(Operation::CreateItem);
-            let id = create().save(&fake, &account).unwrap();
+            let id = create().save(&fake, &account, &Unsure::default()).unwrap();
             assert_eq!(named(&fake, &account, "New"), [true]);
             fake.delete_item(&account, &id).unwrap();
         }
@@ -1221,10 +1333,13 @@ mod tests {
             let edit = || Change::of(Some(&item), note(&name), star).unwrap();
             fake.fail(Operation::SetFavorite, error.clone());
             fake.fail(Operation::EditItem, error.clone());
-            assert_eq!(edit().save(&fake, &account), Err(error));
+            assert_eq!(edit().save(&fake, &account, &Unsure::default()), Err(error));
             assert_eq!(fake.item(&account, &id).unwrap(), item);
             fake.succeed(Operation::EditItem);
-            assert_eq!(edit().save(&fake, &account), Ok(id.clone()));
+            assert_eq!(
+                edit().save(&fake, &account, &Unsure::default()),
+                Ok(id.clone())
+            );
             assert_eq!(named(&fake, &account, &name), [star]);
         }
     }
@@ -1238,12 +1353,95 @@ mod tests {
         // the star of an item that otherwise stays, without its secrets
         fake.fail(Operation::EditItem, Error::Conflict);
         let star = Change::of(Some(&item), item.data.clone(), false).unwrap();
-        assert_eq!(star.save(&fake, &account), Ok(id.clone()));
+        assert_eq!(
+            star.save(&fake, &account, &Unsure::default()),
+            Ok(id.clone())
+        );
         assert_eq!(named(&fake, &account, "Note"), [false]);
         fake.succeed(Operation::EditItem);
         // a star set elsewhere meanwhile stays
         let edit = Change::of(Some(&item), note("Renamed"), true).unwrap();
-        assert_eq!(edit.save(&fake, &account), Ok(id));
+        assert_eq!(edit.save(&fake, &account, &Unsure::default()), Ok(id));
         assert_eq!(named(&fake, &account, "Renamed"), [false]);
+    }
+
+    /// What the editor remembers of a new item whose answer never came.
+    fn unanswered(fake: &FakeBackend, account: &AccountId, sent: &ItemData) -> Unsure {
+        let items = fake.items(account).unwrap().items;
+        let mut unsure = Unsure {
+            known: items.into_iter().map(|item| item.id).collect(),
+            sent: vec![],
+        };
+        unsure.failed(Some(sent.clone()), &Error::Timeout);
+        unsure
+    }
+
+    #[test]
+    fn an_item_saved_without_an_answer_is_not_created_again() {
+        let key = |name: &str| ItemData {
+            name: name.into(),
+            content: ItemContent::SshKey(rbw_desktop_core::SshKey {
+                private_key: "a private key".into(),
+                ..Default::default()
+            }),
+            ..ItemData::new(ItemKind::SshKey)
+        };
+        for (sent, renamed) in [(note("New"), note("Other")), (key("New"), key("Other"))] {
+            let (fake, account) = unlocked();
+            let create = |data: &ItemData, star| Change::of(None, data.clone(), star).unwrap();
+            // one just like it from before isn't the one that was sent
+            let twin = fake.create_item(&account, &sent, false).unwrap().id;
+            let unsure = unanswered(&fake, &account, &sent);
+            let id = fake.create_item(&account, &sent, false).unwrap().id;
+            assert_ne!(id, twin);
+
+            // nothing is sent before the vault synced
+            fake.fail(Operation::Sync, Error::Offline);
+            let again = create(&sent, false).save(&fake, &account, &unsure);
+            assert_eq!(again, Err(Error::Offline));
+            fake.succeed(Operation::Sync);
+
+            fake.fail(Operation::CreateItem, Error::Conflict);
+            fake.fail(Operation::EditItem, Error::Conflict);
+            let again = create(&sent, false).save(&fake, &account, &unsure);
+            assert_eq!(again, Ok(id.clone()));
+            // and what changed in the sheet since is saved to it
+            fake.succeed(Operation::EditItem);
+            let again = create(&renamed, true).save(&fake, &account, &unsure);
+            assert_eq!(again, Ok(id));
+            assert_eq!(named(&fake, &account, "Other"), [true]);
+            assert_eq!(named(&fake, &account, "New"), [false]);
+        }
+    }
+
+    #[test]
+    fn an_item_that_was_not_saved_is_created() {
+        let (fake, account) = unlocked();
+        let sent = note("New");
+        let unsure = unanswered(&fake, &account, &sent);
+        // someone else's item of the same name
+        let other = ItemData {
+            notes: "other".into(),
+            ..sent.clone()
+        };
+        fake.create_item(&account, &other, true).unwrap();
+        let again = Change::of(None, sent, false).unwrap();
+        again.save(&fake, &account, &unsure).unwrap();
+        let mut stars = named(&fake, &account, "New");
+        stars.sort_unstable();
+        assert_eq!(stars, [false, true]);
+    }
+
+    #[test]
+    fn only_a_failure_after_sending_leaves_a_doubt() {
+        for error in failures() {
+            let mut unsure = Unsure::default();
+            unsure.failed(Some(note("New")), &error);
+            let doubt = matches!(
+                error,
+                Error::Timeout | Error::Offline | Error::Server { .. }
+            );
+            assert_eq!(!unsure.sent.is_empty(), doubt, "{error}");
+        }
     }
 }

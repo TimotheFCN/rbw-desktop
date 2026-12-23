@@ -58,6 +58,9 @@
   the star failed, the sheet stayed open with the item already saved, and
   Save again created a second one. An edit and its star are saved at once
   too, so the star is no longer lost when the app then fails to sync.
+* When the server's answer to a new item never came, Save again could create
+  a second one, as the first may have been saved. The app now looks for it
+  on the server first, and saves to it what was changed since.
 * One damaged SSH key no longer keeps Settings, SSH Agent from showing the
   others and from setting up the agent.
 * The SSH agent signs with ECDSA keys, and no longer offers security keys
